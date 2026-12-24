@@ -1,0 +1,131 @@
+# mc-modpack-auditor
+
+A deterministic, **read-only** forensic auditor for modded Minecraft instances (NeoForge / Forge / Fabric-style layouts). It implements the investigation workflow used to diagnose a real crash loop — silent log spam, a static Mixin collision, a decoupled Render/Server thread hang, and JVM/profiler evidence — as a repeatable CLI.
+
+It never writes to the instance directory. It only reads files and runs `zipinfo`, `unzip`, and JDK `javap` against the instance's `mods/*.jar` files.
+
+## What it does
+
+Four stages, one report:
+
+1. **`src/1_log_sanitizer.ts`** — Strips and deduplicates high-frequency log spam (e.g. 61k `GL_INVALID_OPERATION` lines, `Non-quad face found in model`, `Unknown recipe category`) into exact counts with first/last timestamps and line numbers. It extracts the **first** root-cause `MixinTransformerError` / `InjectionError` block in `logs/latest.log` (instead of the downstream `NoClassDefFoundError` cascade), including the failing mixin config/class/handler/mod, the `@ModifyConstant` conflict line that preceded it, the triggering mod, and the cascade counts.
+2. **`src/2_mixin_inspector.ts`** — Static JAR collision detector. Lists every `*.jar` (and `*.jar.disabled`) in `mods/` with `zipinfo`, reads each `*.mixins.json` with `unzip -p`, then runs `javap -v -p` on the declared mixin classes to parse `@Mixin` targets/priority and handler annotations (`@ModifyConstant`, `@Redirect`, `@Inject`, `@ModifyArg`, `@ModifyVariable`, MixinExtras injectors). It flags two mods modifying the same target class + method + constant (or redirect target) with overlapping priorities and at least one required injection (`require >= 1`, explicit or from `injectors.defaultRequire`). Enabled-jar collisions and "would collide if re-enabled" disabled-jar collisions are reported separately.
+3. **`src/3_thread_forensics.ts`** — Detects decoupled hangs: a `Render thread` logout marker (`Stopping JEI`, `ClientPlayerNetworkEvent$LoggingOut`) with no subsequent `Server thread` `Stopping server` / `Stopping singleplayer…` line and no server-thread activity afterwards. It reports the last Server-thread event (including DEBUG-only lines from `debug.log`, and Mixin `Mixing X from Y into Z` detail), `spark` `Timed out waiting for world statistics` events with intervals, and `Can't keep up!` lag markers. `--live-dump` runs `jps -l`, selects Minecraft-like JVMs, runs `jcmd <pid> Thread.print`, saves the dump under the report directory, and summarises the Server/Render thread states and top frames.
+4. **`src/4_spark_auditor.ts`** — Audits JVM flags from `logs/instance_audit.txt` (launch history with JVM args) and `minecraftinstance.json` (`javaArgsOverride`, `isMemoryOverride`, `allocatedMemory`, `memoryAllocatedType`): checks the required flag pair `-XX:+UseZGC -XX:+ZGenerational` on the effective last-launch args and reports heap sizing evidence. It also scans spark profiler JSON exports (auto-discovered in `config/spark`, `spark`, `logs`, or passed with `--profile`) for known frame-pacing suspects: `Throwable.fillInStackTrace` in hot paths, blocking GL queries (`glGetIntegerv`, `glGetFloatv`, `glReadPixels`, `glFinish`), heavy entity/block-entity tick, and repeated entity retrieval.
+
+`src/run_audit.ts` orchestrates the stages and writes a human-readable Markdown report plus a canonical JSON report.
+
+## Requirements
+
+- Node.js **>= 22.18** (runs TypeScript directly via native type stripping; no build step) — or Bun
+- JDK `javap` on `PATH` (`javap -version` works)
+- `zipinfo` and `unzip` on `PATH`
+- `jps` / `jcmd` only if you use `--live-dump`
+- Dev dependencies (for `tsc --noEmit`): TypeScript 5.9.3 and `@types/node` 22.x, pinned in `package.json`
+
+## Install
+
+```bash
+npm install          # installs only typescript + @types/node (dev)
+npm run typecheck    # tsc --noEmit
+```
+
+## Usage
+
+```bash
+node src/run_audit.ts --instance "/path/to/minecraft/instance"
+node src/run_audit.ts --instance "/path/to/minecraft/instance" --json
+node src/run_audit.ts --instance "/path/to/minecraft/instance" --live-dump
+node src/run_audit.ts --instance "/path/to/minecraft/instance" --out ./reports --profile /path/to/spark-profile.json
+```
+
+With Bun: `bun run src/run_audit.ts --instance "/path/to/instance"`.
+
+Options:
+
+| Option | Meaning |
+|---|---|
+| `--instance <path>` | Instance directory to audit (required; read-only) |
+| `--live-dump` | Run `jps -l` + `jcmd <pid> Thread.print`; writes `thread-dump-<pid>.txt` into the output directory |
+| `--json` | Print canonical JSON to stdout instead of Markdown |
+| `--out <dir>` | Output directory for `audit-report.md` and `audit-report.json` (default `./reports`) |
+| `--profile <file>` | Extra spark profiler JSON export to scan (repeatable) |
+
+Every run writes both `<out>/audit-report.md` and `<out>/audit-report.json`; stdout gets Markdown (or JSON with `--json`). Exit code is `0` when the audit completes (findings are reported, not treated as command failure), `2` for usage errors, `1` for I/O or invalid-rules errors.
+
+## Determinism
+
+- Directory traversal is sorted (`readdirSync(...).sort()`); JAR entries, configs, mixin classes and collision participants are processed in sorted order.
+- JSON uses `canonicalJson`: object keys recursively sorted, 2-space indent, trailing newline.
+- No wall-clock timestamps, random IDs, or host-dependent data are inserted. Every value comes from the input files.
+- Run twice against the same inputs and the `.json` / `.md` outputs are byte-identical. (A live instance whose `latest.log` is being written by a running game is a moving input; snapshot the files or run against a copy to reproduce byte-identical evidence.)
+
+## Methodology notes
+
+### Static Mixin collision logic
+
+- A JAR's `*.mixins.json` gives `package`, the `mixins`/`client`/`server` class lists, and `injectors.defaultRequire` (default `1`).
+- `javap -v -p -classpath <jar> <fqcn…>` prints class-level `@Mixin(value=[class L…;], targets=[…], priority=…)` and method-level injector annotations. `javap` shows the annotation values as written; absent `require` means the config default applies; explicit `require >= 0` overrides it.
+- Collision key: `Annotation | target class | target method | selector`.
+  - `ModifyConstant`: selector is the canonicalized constant spec (`floatValue=20` matches `20.0f`).
+  - `Redirect`: selector is `at(value) target` (invocation descriptor).
+- Severity:
+  - `critical` when at least one participant has `effective_require >= 1` and can be skipped by ordering (equal top priority, or it is below another participant's priority).
+  - `shadowed` when all `require=0`, or the single required handler has strictly highest priority (the others are skipped harmlessly).
+- Scope: participants from enabled `mods/*.jar` → active collision. Any participant from `mods/*.jar.disabled` → `disabled_potential` ("would collide if re-enabled").
+- Limits: static analysis cannot know Mixin config application order (same-priority ordering is runtime-dependent); it scans root-level JAR mixin configs only (not jar-in-jar nested jars); `@Inject`/MixinExtras injectors are counted but not treated as redirect-style collisions.
+
+### Log sanitizer
+
+- `rules/known_patterns.json → log_spam` is an ordered list; each log line is classified by the first matching rule (`raw.includes(match)`), counted once. For each pattern the report gives count, first/last line, first/last timestamp, first sample message, and distinct message variants.
+- Root cause: the first line anywhere in `logs/latest.log` containing `MixinTransformerError` or `InjectionError`; the contiguous non-timestamped exception block is parsed for outer and `Caused by:` exception headers, the `Critical injection failure: … method X in config:Class from mod Y failed injection check, (a/b) succeeded. Scanned N target(s)` detail, the nearest prior `conflict. Skipping … already redirected by …` warning, and the triggering `Failed to create mod instance / Failed to register automatic subscribers` line. Downstream `NoClassDefFoundError` counts and failed mod IDs are summarised separately.
+- `crash-reports/` is summarised (most recent five files + flags for MixinTransformerError/InjectionError/NoClassDefFoundError presence).
+
+### Thread forensics
+
+- Primary timeline is `logs/latest.log` (fallback `logs/debug.log`); `debug.log` is additionally scanned for the last Server-thread event because DEBUG lines (e.g. Mixin apply events) are not in `latest.log`.
+- Decoupled hang = a Render-thread hang marker exists, the Server thread logged no stop after it, and the Server thread produced no further events afterwards. Spark timeouts and their wall-clock intervals (computed from log timestamps) are reported, plus `Can't keep up!` worst lag.
+
+### JVM / profiler
+
+- `logs/instance_audit.txt` (CurseForge launch audit lines `… - Launch attempted … JVM args: …`) gives the latest launch args and the last launch that had explicit args. `minecraftinstance.json` gives `javaArgsOverride` (if non-empty it wins as effective args), `isMemoryOverride`, `allocatedMemory`, `memoryAllocatedType`.
+- `zgc_generational` check passes iff effective args contain every token in each required pair (default `-XX:+UseZGC`, `-XX:+ZGenerational`); it reports a historical note when an older launch had them but the latest launch does not.
+- Profiler call-tree scan is tolerant: it walks any JSON structure, treating objects with `name`/`className`/`methodName` as nodes and `time`/`totalTime`/`times[0]` as time, then matches node labels against `profiler.suspects`. Spark's profile export UI is the intended source; if no profile files exist the section says so instead of failing.
+
+## Extending the catalogue
+
+Edit `rules/known_patterns.json`:
+
+- `log_spam`: add `{ "id", "label", "match" }` (substring match against the raw line, ordered; first match wins).
+- `jvm.required_pairs`: add more required flag pairs.
+- `profiler.suspects`: add patterns (substring match against node labels) with a stable `id`.
+- Collision annotation names live in `mixin.collision_annotations` (currently `ModifyConstant`, `Redirect`; collision-key extraction is implemented for these two).
+
+## Repository layout
+
+```
+mc-modpack-auditor/
+├── package.json
+├── tsconfig.json                  strict TypeScript, noEmit, NodeNext
+├── rules/known_patterns.json      pattern catalogue
+└── src/
+    ├── 1_log_sanitizer.ts
+    ├── 2_mixin_inspector.ts
+    ├── 3_thread_forensics.ts
+    ├── 4_spark_auditor.ts
+    ├── run_audit.ts               CLI entrypoint
+    └── lib/
+        ├── instance.ts            log file loading
+        ├── logline.ts             log line / timestamp parser
+        ├── markdown.ts            Markdown report renderer
+        ├── report.ts              report type
+        ├── rules.ts               rules schema + validation
+        └── util.ts                command runner, canonical JSON, utils
+```
+
+## Verification performed
+
+- `tsc --noEmit` exits 0 (strict, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`).
+- Run against a frozen snapshot of a crashing instance reproduces: `MixinTransformerError` root cause (outer `MixinTransformerError`, inner `InjectionError`, failing `celestech.mixins.json:LevelRendererMixin` handler `celestech$lunaConDetalle(F)F`, preceding `@ModifyConstant conflict` with `customskyboxes.client.mixins.json:WorldRendererSkyMixin`, trigger mod `nuit`), the static `ModifyConstant floatValue=20` collision at `net.minecraft.client.renderer.LevelRenderer#renderSky` (priority 1000, effective require 1 vs 0, severity `critical`), and the JVM `zgc_generational` check.
+- Run against the live instance is read-only and exits 0; the same collision appears under `disabled_potential` when the conflicting jar is present but disabled, and `gl_invalid_operation` spam statistics are reported from `logs/latest.log`.
+- Two runs on the same frozen snapshot produce byte-identical `audit-report.json` and `audit-report.md` (compare SHA-256).

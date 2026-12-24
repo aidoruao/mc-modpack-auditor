@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { canonicalJson, dirExists, readTextFileOrNull } from "./lib/util.ts";
+import { parseRulesJson } from "./lib/rules.ts";
+import type { KnownPatterns } from "./lib/rules.ts";
+import { loadInstanceLogs } from "./lib/instance.ts";
+import { auditLogSanitizer } from "./1_log_sanitizer.ts";
+import { auditMixins } from "./2_mixin_inspector.ts";
+import { auditThreadForensics } from "./3_thread_forensics.ts";
+import { auditSpark } from "./4_spark_auditor.ts";
+import { renderReportMarkdown } from "./lib/markdown.ts";
+import type { AuditReport } from "./lib/report.ts";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(HERE, "..");
+const TOOL_NAME = "mc-modpack-auditor";
+const TOOL_VERSION = "1.0.0";
+const SCHEMA_VERSION = "1.0.0";
+
+interface CliOptions {
+  instance: string | null;
+  liveDump: boolean;
+  json: boolean;
+  outDir: string;
+  profilePaths: string[];
+  help: boolean;
+  error: string | null;
+}
+
+function usage(): string {
+  return [
+    `Usage: node src/run_audit.ts --instance <path> [--live-dump] [--json] [--out <dir>] [--profile <file>]`,
+    "",
+    "Options:",
+    "  --instance <path>  Path to a modded Minecraft instance directory (read-only)",
+    "  --live-dump        Locate a running Java process with `jps -l` and capture `jcmd <pid> Thread.print`",
+    "  --json             Print the deterministic JSON report to stdout instead of Markdown",
+    "  --out <dir>        Directory for audit-report.md / audit-report.json (default: ./reports)",
+    "  --profile <file>   Additional spark profiler JSON export to scan (repeatable)",
+    "  --help             Show this help",
+  ].join("\n");
+}
+
+function parseArgs(argv: string[]): CliOptions {
+  const options: CliOptions = {
+    instance: null,
+    liveDump: false,
+    json: false,
+    outDir: "",
+    profilePaths: [],
+    help: false,
+    error: null,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === "--help" || arg === "-h") {
+      options.help = true;
+    } else if (arg === "--live-dump") {
+      options.liveDump = true;
+    } else if (arg === "--json") {
+      options.json = true;
+    } else if (arg === "--instance") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--instance requires a path argument";
+        break;
+      }
+      options.instance = value;
+      i += 1;
+    } else if (arg === "--out") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--out requires a directory argument";
+        break;
+      }
+      options.outDir = value;
+      i += 1;
+    } else if (arg === "--profile") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--profile requires a file argument";
+        break;
+      }
+      options.profilePaths.push(value);
+      i += 1;
+    } else if (arg.startsWith("--")) {
+      options.error = `unknown option: ${arg}`;
+      break;
+    } else if (options.instance === null) {
+      options.instance = arg;
+    } else {
+      options.error = `unexpected positional argument: ${arg}`;
+      break;
+    }
+  }
+  return options;
+}
+
+async function main(): Promise<number> {
+  const options = parseArgs(process.argv.slice(2));
+  if (options.help) {
+    process.stdout.write(`${usage()}\n`);
+    return 0;
+  }
+  if (options.error !== null) {
+    process.stderr.write(`Error: ${options.error}\n\n${usage()}\n`);
+    return 2;
+  }
+  if (options.instance === null) {
+    process.stderr.write(`Error: --instance is required\n\n${usage()}\n`);
+    return 2;
+  }
+
+  const instanceDir = path.resolve(options.instance);
+  if (!dirExists(instanceDir)) {
+    process.stderr.write(`Error: instance directory not found: ${instanceDir}\n`);
+    return 2;
+  }
+
+  const rulesPath = path.join(REPO_ROOT, "rules", "known_patterns.json");
+  const rulesText = readTextFileOrNull(rulesPath);
+  if (rulesText === null) {
+    process.stderr.write(`Error: rules file not found: ${rulesPath}\n`);
+    return 1;
+  }
+  let rules: KnownPatterns;
+  try {
+    rules = parseRulesJson(rulesText);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`Error: invalid rules file: ${message}\n`);
+    return 1;
+  }
+
+  const outDir = path.resolve(options.outDir.length > 0 ? options.outDir : path.join(REPO_ROOT, "reports"));
+  const logs = loadInstanceLogs(instanceDir);
+
+  const logSummary = auditLogSanitizer(instanceDir, rules, logs.latest_log);
+  const mixinSummary = await auditMixins(instanceDir, rules);
+  const threadSummary = await auditThreadForensics(instanceDir, rules, logs, {
+    liveDump: options.liveDump,
+    outDir,
+  });
+  const sparkSummary = auditSpark(instanceDir, rules, { profilePaths: options.profilePaths });
+
+  const criticalFindings: string[] = [];
+  const warnings: string[] = [];
+
+  if (logSummary.root_cause !== null) {
+    const rc = logSummary.root_cause;
+    if (rc.injection_failure !== null) {
+      const f = rc.injection_failure;
+      criticalFindings.push(
+        `Log root cause: ${rc.kind} at line ${rc.line}; ${f.handler} in ${f.mixin_config}:${f.mixin_class} from mod ${f.mod_id} failed injection check (${f.succeeded}/${f.required} succeeded)`,
+      );
+    } else {
+      criticalFindings.push(`Log root cause: ${rc.kind} at line ${rc.line}`);
+    }
+  }
+  if (mixinSummary.collisions.active_count > 0) {
+    const criticalActive = mixinSummary.collisions.active.filter((c) => c.severity === "critical").length;
+    criticalFindings.push(
+      `Mixin inspector: ${mixinSummary.collisions.active_count} active collision(s) among enabled jars (${criticalActive} critical)`,
+    );
+  }
+  for (const collision of mixinSummary.collisions.disabled_potential) {
+    if (collision.severity === "critical") {
+      warnings.push(
+        `Mixin inspector: disabled-jar collision would be critical if re-enabled: ${collision.target_class}#${collision.target_method} ${collision.annotation} (${collision.collision_selector})`,
+      );
+    }
+  }
+  if (threadSummary.decoupled_hang.detected) {
+    criticalFindings.push("Thread forensics: decoupled Render/Server thread hang detected");
+  }
+  for (const check of sparkSummary.jvm.checks) {
+    if (check.status === "fail") warnings.push(`JVM check ${check.id} failed: ${check.detail}`);
+    else if (check.status === "warn") warnings.push(`JVM check ${check.id} warning: ${check.detail}`);
+  }
+
+  const report: AuditReport = {
+    schema_version: SCHEMA_VERSION,
+    tool: { name: TOOL_NAME, version: TOOL_VERSION },
+    instance: { name: path.basename(instanceDir), path: instanceDir },
+    summary: { critical_findings: criticalFindings, warnings },
+    log_sanitizer: logSummary,
+    mixin_inspector: mixinSummary,
+    thread_forensics: threadSummary,
+    spark_auditor: sparkSummary,
+  };
+
+  const jsonText = canonicalJson(report);
+  const markdownText = renderReportMarkdown(report);
+
+  try {
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(path.join(outDir, "audit-report.json"), jsonText, { encoding: "utf8" });
+    writeFileSync(path.join(outDir, "audit-report.md"), markdownText, { encoding: "utf8" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`Error: could not write reports to ${outDir}: ${message}\n`);
+    return 1;
+  }
+
+  process.stdout.write(options.json ? jsonText : markdownText);
+  return 0;
+}
+
+try {
+  process.exitCode = await main();
+} catch (error) {
+  const message = error instanceof Error ? error.stack ?? error.message : String(error);
+  process.stderr.write(`Error: audit failed: ${message}\n`);
+  process.exitCode = 1;
+}

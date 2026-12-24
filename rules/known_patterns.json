@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "description": "Pattern catalogue for mc-modpack-auditor. Add entries freely; ids are the stable keys used in reports.",
+  "log_spam": [
+    {
+      "id": "gl_invalid_operation",
+      "label": "OpenGL INVALID_OPERATION messages (GL debug spam)",
+      "match": "GL_INVALID_OPERATION error generated"
+    },
+    {
+      "id": "gl_debug_other",
+      "label": "Other OpenGL debug messages (GlDebug)",
+      "match": "OpenGL debug message: id="
+    },
+    {
+      "id": "non_quad_face",
+      "label": "Model non-quad face warnings",
+      "match": "Non-quad face found in model"
+    },
+    {
+      "id": "unknown_recipe_category",
+      "label": "Unknown recipe category warnings",
+      "match": "Unknown recipe category:"
+    },
+    {
+      "id": "missing_textures_model",
+      "label": "Missing textures in model warnings",
+      "match": "Missing textures in model"
+    },
+    {
+      "id": "missing_sound_event",
+      "label": "Missing sound for event warnings",
+      "match": "Missing sound for event"
+    },
+    {
+      "id": "item_group_no_display",
+      "label": "Item group has no display items warnings",
+      "match": "Item Group has no display items"
+    },
+    {
+      "id": "mixin_optional_class_missing",
+      "label": "Mixin optional-target ClassNotFoundException warnings",
+      "match": "Error loading class:"
+    },
+    {
+      "id": "vertex_consumer_tracker",
+      "label": "Sodium vertex consumer compatibility warnings",
+      "match": "does not support optimized vertex writing code paths"
+    }
+  ],
+  "log_signals": {
+    "mixin_transformer_error": "MixinTransformerError",
+    "injection_error": "InjectionError",
+    "no_class_def_found": "NoClassDefFoundError",
+    "exception_in_initializer": "ExceptionInInitializerError",
+    "mixin_conflict": "conflict. Skipping",
+    "failed_create_mod_instance": "Failed to create mod instance",
+    "failed_auto_subscribers": "Failed to register automatic subscribers",
+    "failed_mod_construction": "Failed to wait for future Mod Construction",
+    "cant_keep_up": "Can't keep up!",
+    "spark_timeout": "Timed out waiting for world statistics",
+    "stopping_jei": "Stopping JEI",
+    "logging_out": "LoggingOut",
+    "stopping_server": "Stopping server",
+    "stopping_singleplayer": "Stopping singleplayer server as player logged out",
+    "stopping_client": "Stopping!"
+  },
+  "thread": {
+    "server_thread": "Server thread",
+    "render_thread": "Render thread"
+  },
+  "jvm": {
+    "required_pairs": [
+      ["-XX:+UseZGC", "-XX:+ZGenerational"]
+    ]
+  },
+  "mixin": {
+    "collision_annotations": ["ModifyConstant", "Redirect"],
+    "injector_annotation_prefix": "org.spongepowered.asm.mixin.injection.",
+    "default_require": 1,
+    "default_priority": 1000
+  },
+  "profiler": {
+    "search_dirs": ["config/spark", "spark", "logs"],
+    "filename_patterns": ["*spark*.json", "profile*.json", "*.spark.json"],
+    "suspects": [
+      {
+        "id": "fill_in_stack_trace",
+        "label": "Throwable.fillInStackTrace in a hot path (per-frame reflection / exception construction)",
+        "patterns": ["fillInStackTrace"]
+      },
+      {
+        "id": "gl_get_integerv",
+        "label": "Blocking OpenGL state query (glGetIntegerv / glGetFloatv / glReadPixels / glFinish)",
+        "patterns": ["glGetIntegerv", "glGetFloatv", "glGetBooleanv", "glReadPixels", "glFinish"]
+      },
+      {
+        "id": "entity_tick",
+        "label": "Heavy entity tick (entity / living entity / mob tick)",
+        "patterns": ["net.minecraft.world.entity.Entity.tick", "LivingEntity.tick", "Mob.tick"]
+      },
+      {
+        "id": "block_entity_tick",
+        "label": "Heavy block-entity tick",
+        "patterns": ["BlockEntity.tick", "BlockEntityTicker", "tickBlockEntities"]
+      },
+      {
+        "id": "entity_retrieval",
+        "label": "Repeated entity retrieval / AABB scans",
+        "patterns": ["getEntities", "getEntitiesOfClass", "getNearestPlayer"]
+      }
+    ]
+  }
+}

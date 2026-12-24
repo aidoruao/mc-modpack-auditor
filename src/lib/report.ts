@@ -1,0 +1,24 @@
+import type { LogSanitizerSummary } from "../1_log_sanitizer.ts";
+import type { MixinInspectorSummary } from "../2_mixin_inspector.ts";
+import type { ThreadForensicsSummary } from "../3_thread_forensics.ts";
+import type { SparkAuditorSummary } from "../4_spark_auditor.ts";
+
+export interface AuditReport {
+  schema_version: string;
+  tool: {
+    name: string;
+    version: string;
+  };
+  instance: {
+    name: string;
+    path: string;
+  };
+  summary: {
+    critical_findings: string[];
+    warnings: string[];
+  };
+  log_sanitizer: LogSanitizerSummary;
+  mixin_inspector: MixinInspectorSummary;
+  thread_forensics: ThreadForensicsSummary;
+  spark_auditor: SparkAuditorSummary;
+}

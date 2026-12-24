@@ -1,0 +1,21 @@
+{
+  "name": "mc-modpack-auditor",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deterministic, read-only forensic auditor for modded Minecraft instances (log sanitizer, static Mixin collision inspector, thread forensics, spark/JVM auditor).",
+  "type": "module",
+  "bin": {
+    "mc-modpack-auditor": "src/run_audit.ts"
+  },
+  "scripts": {
+    "audit": "node src/run_audit.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}
