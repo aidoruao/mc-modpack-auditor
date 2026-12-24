@@ -9,6 +9,8 @@
   },
   "scripts": {
     "audit": "node src/run_audit.ts",
+    "doctor": "node scripts/doctor.ts",
+    "setup": "bash setup.sh",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

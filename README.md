@@ -4,6 +4,29 @@ A deterministic, **read-only** forensic auditor for modded Minecraft instances (
 
 It never writes to the instance directory. It only reads files and runs `zipinfo`, `unzip`, and JDK `javap` against the instance's `mods/*.jar` files.
 
+## Quick start (one command)
+
+WSL2, Linux, or macOS:
+
+```bash
+git clone https://github.com/aidoruao/mc-modpack-auditor.git
+cd mc-modpack-auditor
+./setup.sh
+```
+
+`setup.sh` checks the machine and installs whatever is missing — Node.js >= 22.18 (via nvm/fnm/volta if present, else NodeSource/Homebrew/distro packages), `unzip` + `zipinfo`, a JDK (`javap`), and the optional dev dependencies (`npm ci`). It uses `apt-get`, `dnf`, `pacman`, `zypper`, `brew`, or `apk` depending on the system, then runs `scripts/doctor.ts` to print a pass/fail checklist and exits non-zero if anything required is still missing. It never touches a Minecraft instance directory and is safe to re-run.
+
+```bash
+./setup.sh --check       # verify only, install nothing
+./setup.sh --skip-dev    # skip npm ci (the auditor itself needs no npm packages)
+node scripts/doctor.ts   # same checklist without the installer
+node scripts/doctor.ts --json   # machine-readable checklist for CI
+```
+
+The full checklist (always printed by `scripts/doctor.ts`): OS/WSL/distro, Node version, `unzip`, `zipinfo`, `javap`, optional `jps`/`jcmd`/`git`/`npm`, dev deps, repo files, `rules/known_patterns.json` parsing, and a live smoke test of `src/run_audit.ts --help`.
+
+Note for Windows users: run the commands inside WSL2 or Git Bash (the auditor shells out to `unzip`/`zipinfo`/`javap`). If a Windows-side JDK is installed but WSL has none, `./setup.sh` installs one in WSL.
+
 ## What it does
 
 Four stages, one report:
@@ -22,6 +45,8 @@ Four stages, one report:
 - `zipinfo` and `unzip` on `PATH`
 - `jps` / `jcmd` only if you use `--live-dump`
 - Dev dependencies (for `tsc --noEmit`): TypeScript 5.9.3 and `@types/node` 22.x, pinned in `package.json`
+
+Any missing requirement can be installed with `./setup.sh` (see Quick start).
 
 ## Install
 
@@ -105,9 +130,12 @@ Edit `rules/known_patterns.json`:
 
 ```
 mc-modpack-auditor/
+├── setup.sh                       one-command installer/ensurer (bash bootstrap)
 ├── package.json
 ├── tsconfig.json                  strict TypeScript, noEmit, NodeNext
 ├── rules/known_patterns.json      pattern catalogue
+├── scripts/
+│   └── doctor.ts                  requirement checklist (exit 1 if not ready)
 └── src/
     ├── 1_log_sanitizer.ts
     ├── 2_mixin_inspector.ts
@@ -129,3 +157,4 @@ mc-modpack-auditor/
 - Run against a frozen snapshot of a crashing instance reproduces: `MixinTransformerError` root cause (outer `MixinTransformerError`, inner `InjectionError`, failing `celestech.mixins.json:LevelRendererMixin` handler `celestech$lunaConDetalle(F)F`, preceding `@ModifyConstant conflict` with `customskyboxes.client.mixins.json:WorldRendererSkyMixin`, trigger mod `nuit`), the static `ModifyConstant floatValue=20` collision at `net.minecraft.client.renderer.LevelRenderer#renderSky` (priority 1000, effective require 1 vs 0, severity `critical`), and the JVM `zgc_generational` check.
 - Run against the live instance is read-only and exits 0; the same collision appears under `disabled_potential` when the conflicting jar is present but disabled, and `gl_invalid_operation` spam statistics are reported from `logs/latest.log`.
 - Two runs on the same frozen snapshot produce byte-identical `audit-report.json` and `audit-report.md` (compare SHA-256).
+- `scripts/doctor.ts` exits 0 on a complete machine (`12 ok, 0 missing, 0 warnings — READY`) and exits 1 with `[FAIL]` items when required tools are missing from `PATH` (tested with `javap` absent and with `node` absent); `./setup.sh --check` reports the missing tool and the exact install action without installing anything.
