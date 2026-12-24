@@ -260,5 +260,78 @@ export function renderReportMarkdown(report: AuditReport): string {
   }
   lines.push("");
 
+  const forensics = report.forensics;
+  lines.push(`## 5. Gameplay & death forensics`);
+  lines.push("");
+  lines.push(`### KubeJS \`[FORENSICS]\` telemetry`);
+  lines.push("");
+  for (const s of forensics.telemetry.sources) {
+    lines.push(`- Source \`${s.file}\`: exists=${String(s.exists)}, ${s.bytes} bytes, ${s.lines} lines`);
+  }
+  lines.push(
+    `- Lines with \`[FORENSICS]\` prefix: ${forensics.telemetry.lines_with_prefix}; parsed records: ${forensics.telemetry.parsed_records}; malformed lines: ${forensics.telemetry.malformed_lines}`,
+  );
+  const hurt = forensics.telemetry.hurt;
+  lines.push(
+    `- HURT events: ${hurt.total}; total damage: ${hurt.total_damage}; distance min/max/avg: ${hurt.distance.min === null ? "n/a" : String(hurt.distance.min)} / ${hurt.distance.max === null ? "n/a" : String(hurt.distance.max)} / ${hurt.distance.avg === null ? "n/a" : String(hurt.distance.avg)}`,
+  );
+  const hurtVictims = Object.entries(hurt.by_victim_type).map(([k, v]) => `${k}=${v}`).join(", ");
+  const hurtAttackers = Object.entries(hurt.by_attacker_type).map(([k, v]) => `${k}=${v}`).join(", ");
+  lines.push(`  - by victim type: ${hurtVictims.length === 0 ? "none" : hurtVictims}`);
+  lines.push(`  - by attacker type: ${hurtAttackers.length === 0 ? "none" : hurtAttackers}`);
+  for (const e of hurt.player_events) {
+    lines.push(
+      `  - player HURT ${e.timestamp ?? "no timestamp"}: attacker=${e.attacker_type ?? "n/a"} at ${e.attacker_pos === null ? "n/a" : `[${e.attacker_pos.join(", ")}]`} dist=${e.distance === null ? "n/a" : String(e.distance)} dmg=${e.damage_amount === null ? "n/a" : String(e.damage_amount)} health_after=${e.health_after === null ? "n/a" : String(e.health_after)} mainhand=${e.mainhand ?? "n/a"} offhand=${e.offhand ?? "n/a"}`,
+    );
+  }
+  lines.push(`- DEATH events: ${forensics.telemetry.deaths.length}`);
+  for (const d of forensics.telemetry.deaths) {
+    lines.push(
+      `  - ${d.timestamp ?? "no timestamp"}: ${d.victim_type} (${d.victim_name}) at ${d.victim_pos === null ? "n/a" : `[${d.victim_pos.join(", ")}]`} damage=${d.damage_type ?? "n/a"} attacker=${d.attacker_type ?? "n/a"} attacker_pos=${d.attacker_pos === null ? "n/a" : `[${d.attacker_pos.join(", ")}]`} dist=${d.distance === null ? "n/a" : String(d.distance)}`,
+    );
+  }
+  const threatByType = Object.entries(forensics.telemetry.threat_spawns.by_entity_type)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(", ");
+  lines.push(
+    `- THREAT_SPAWN events: ${forensics.telemetry.threat_spawns.total}; by entity type: ${threatByType.length === 0 ? "none" : threatByType}; closest player distance: ${forensics.telemetry.threat_spawns.closest_player_dist === null ? "n/a" : String(forensics.telemetry.threat_spawns.closest_player_dist)}`,
+  );
+  lines.push("");
+  lines.push(`### Save telemetry (stats + death backups)`);
+  lines.push("");
+  if (forensics.saves.length === 0) {
+    lines.push("No saves found.");
+  } else {
+    for (const s of forensics.saves) {
+      const killed = Object.entries(s.killed_by).map(([k, v]) => `${k}=${v}`).join(", ");
+      const used = s.top_used.map((u) => `${u.id} x${u.count}`).join(", ");
+      lines.push(
+        `- \`${s.save}\`: deaths=${s.deaths === null ? "n/a" : String(s.deaths)}, damage_taken=${s.damage_taken === null ? "n/a" : String(s.damage_taken)}, damage_blocked_by_shield=${s.damage_blocked_by_shield === null ? "none" : String(s.damage_blocked_by_shield)}; killed_by: ${killed.length === 0 ? "none" : killed}; top_used: ${used.length === 0 ? "none" : used}; deathbackup files=${s.deathbackup_file_count}${s.latest_backup === null ? "" : ` (latest ${s.latest_backup.file}, ${s.latest_backup.bytes} bytes)`}`,
+      );
+    }
+  }
+  lines.push("");
+  lines.push(`### Registry dump & starter kits`);
+  lines.push("");
+  const rd = forensics.registry_dump;
+  lines.push(
+    `- \`${rd.dump_dir}/\`: exists=${String(rd.exists)}; entries: ${rd.root_entries.length === 0 ? "none" : rd.root_entries.map((e) => `\`${e}\``).join(", ")}; item registry: ${rd.item_registry_source === null ? "n/a" : `\`${rd.item_registry_source}\` (${rd.item_registry_entries ?? 0} entries)`}; registries written: ${rd.registries_written === null ? "n/a" : String(rd.registries_written)}`,
+  );
+  const kits = forensics.starter_kits;
+  if (!kits.exists) {
+    lines.push(`- Starter kits directory \`${kits.kits_directory}\` not found.`);
+  } else if (kits.kit_files.length === 0) {
+    lines.push(`- No active kit files in \`${kits.kits_directory}\`.`);
+  } else {
+    for (const k of kits.kit_files) {
+      const unresolved = k.unresolved_ids.map((u) => `${u.slot}:${u.id}`).join(", ");
+      lines.push(
+        `- Kit \`${k.file}\`: lines=${k.lines}, items=${k.items}, duplicate keys=${k.duplicate_keys.length === 0 ? "none" : k.duplicate_keys.join(", ")}, unbalanced lines=${k.unbalanced_lines.length === 0 ? "none" : k.unbalanced_lines.join(", ")}, unresolved ids=${unresolved.length === 0 ? "none" : unresolved}`,
+      );
+    }
+  }
+  for (const note of forensics.notes) lines.push(`- Note: ${note}`);
+  lines.push("");
+
   return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }

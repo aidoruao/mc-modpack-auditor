@@ -10,14 +10,15 @@ import { auditLogSanitizer } from "./1_log_sanitizer.ts";
 import { auditMixins } from "./2_mixin_inspector.ts";
 import { auditThreadForensics } from "./3_thread_forensics.ts";
 import { auditSpark } from "./4_spark_auditor.ts";
+import { auditForensics } from "./5_forensics_auditor.ts";
 import { renderReportMarkdown } from "./lib/markdown.ts";
 import type { AuditReport } from "./lib/report.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.0.0";
-const SCHEMA_VERSION = "1.0.0";
+const TOOL_VERSION = "1.1.0";
+const SCHEMA_VERSION = "1.1.0";
 
 interface CliOptions {
   instance: string | null;
@@ -25,13 +26,14 @@ interface CliOptions {
   json: boolean;
   outDir: string;
   profilePaths: string[];
+  includeArchived: boolean;
   help: boolean;
   error: string | null;
 }
 
 function usage(): string {
   return [
-    `Usage: node src/run_audit.ts --instance <path> [--live-dump] [--json] [--out <dir>] [--profile <file>]`,
+    `Usage: node src/run_audit.ts --instance <path> [--live-dump] [--json] [--out <dir>] [--profile <file>] [--include-archived]`,
     "",
     "Options:",
     "  --instance <path>  Path to a modded Minecraft instance directory (read-only)",
@@ -39,6 +41,7 @@ function usage(): string {
     "  --json             Print the deterministic JSON report to stdout instead of Markdown",
     "  --out <dir>        Directory for audit-report.md / audit-report.json (default: ./reports)",
     "  --profile <file>   Additional spark profiler JSON export to scan (repeatable)",
+    "  --include-archived Also scan logs/*.log.gz for KubeJS [FORENSICS] records",
     "  --help             Show this help",
   ].join("\n");
 }
@@ -50,6 +53,7 @@ function parseArgs(argv: string[]): CliOptions {
     json: false,
     outDir: "",
     profilePaths: [],
+    includeArchived: false,
     help: false,
     error: null,
   };
@@ -62,6 +66,8 @@ function parseArgs(argv: string[]): CliOptions {
       options.liveDump = true;
     } else if (arg === "--json") {
       options.json = true;
+    } else if (arg === "--include-archived") {
+      options.includeArchived = true;
     } else if (arg === "--instance") {
       const value = argv[i + 1];
       if (value === undefined) {
@@ -145,6 +151,7 @@ async function main(): Promise<number> {
     outDir,
   });
   const sparkSummary = auditSpark(instanceDir, rules, { profilePaths: options.profilePaths });
+  const forensicsSummary = auditForensics(instanceDir, { includeArchived: options.includeArchived });
 
   const criticalFindings: string[] = [];
   const warnings: string[] = [];
@@ -180,6 +187,12 @@ async function main(): Promise<number> {
     if (check.status === "fail") warnings.push(`JVM check ${check.id} failed: ${check.detail}`);
     else if (check.status === "warn") warnings.push(`JVM check ${check.id} warning: ${check.detail}`);
   }
+  if (forensicsSummary.telemetry.malformed_lines > 0) {
+    warnings.push(`Forensics: ${forensicsSummary.telemetry.malformed_lines} malformed [FORENSICS] line(s) in logs`);
+  }
+  if (forensicsSummary.starter_kits.total_unresolved > 0) {
+    warnings.push(`Forensics: ${forensicsSummary.starter_kits.total_unresolved} starter-kit item id(s) not found in the dumped item registry`);
+  }
 
   const report: AuditReport = {
     schema_version: SCHEMA_VERSION,
@@ -190,6 +203,7 @@ async function main(): Promise<number> {
     mixin_inspector: mixinSummary,
     thread_forensics: threadSummary,
     spark_auditor: sparkSummary,
+    forensics: forensicsSummary,
   };
 
   const jsonText = canonicalJson(report);

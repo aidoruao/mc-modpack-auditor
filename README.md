@@ -29,12 +29,13 @@ Note for Windows users: run the commands inside WSL2 or Git Bash (the auditor sh
 
 ## What it does
 
-Four stages, one report:
+Five stages, one report:
 
 1. **`src/1_log_sanitizer.ts`** — Strips and deduplicates high-frequency log spam (e.g. 61k `GL_INVALID_OPERATION` lines, `Non-quad face found in model`, `Unknown recipe category`) into exact counts with first/last timestamps and line numbers. It extracts the **first** root-cause `MixinTransformerError` / `InjectionError` block in `logs/latest.log` (instead of the downstream `NoClassDefFoundError` cascade), including the failing mixin config/class/handler/mod, the `@ModifyConstant` conflict line that preceded it, the triggering mod, and the cascade counts.
 2. **`src/2_mixin_inspector.ts`** — Static JAR collision detector. Lists every `*.jar` (and `*.jar.disabled`) in `mods/` with `zipinfo`, reads each `*.mixins.json` with `unzip -p`, then runs `javap -v -p` on the declared mixin classes to parse `@Mixin` targets/priority and handler annotations (`@ModifyConstant`, `@Redirect`, `@Inject`, `@ModifyArg`, `@ModifyVariable`, MixinExtras injectors). It flags two mods modifying the same target class + method + constant (or redirect target) with overlapping priorities and at least one required injection (`require >= 1`, explicit or from `injectors.defaultRequire`). Enabled-jar collisions and "would collide if re-enabled" disabled-jar collisions are reported separately.
 3. **`src/3_thread_forensics.ts`** — Detects decoupled hangs: a `Render thread` logout marker (`Stopping JEI`, `ClientPlayerNetworkEvent$LoggingOut`) with no subsequent `Server thread` `Stopping server` / `Stopping singleplayer…` line and no server-thread activity afterwards. It reports the last Server-thread event (including DEBUG-only lines from `debug.log`, and Mixin `Mixing X from Y into Z` detail), `spark` `Timed out waiting for world statistics` events with intervals, and `Can't keep up!` lag markers. `--live-dump` runs `jps -l`, selects Minecraft-like JVMs, runs `jcmd <pid> Thread.print`, saves the dump under the report directory, and summarises the Server/Render thread states and top frames.
 4. **`src/4_spark_auditor.ts`** — Audits JVM flags from `logs/instance_audit.txt` (launch history with JVM args) and `minecraftinstance.json` (`javaArgsOverride`, `isMemoryOverride`, `allocatedMemory`, `memoryAllocatedType`): checks the required flag pair `-XX:+UseZGC -XX:+ZGenerational` on the effective last-launch args and reports heap sizing evidence. It also scans spark profiler JSON exports (auto-discovered in `config/spark`, `spark`, `logs`, or passed with `--profile`) for known frame-pacing suspects: `Throwable.fillInStackTrace` in hot paths, blocking GL queries (`glGetIntegerv`, `glGetFloatv`, `glReadPixels`, `glFinish`), heavy entity/block-entity tick, and repeated entity retrieval.
+5. **`src/5_forensics_auditor.ts`** — Gameplay & death forensics (pure, no shell calls). Parses KubeJS `[FORENSICS]` JSON lines from `logs/latest.log` (and `logs/*.log.gz` with `--include-archived`; malformed lines counted, never fatal): HURT totals/buckets/distance stats/total damage + chronological player HURT events, DEATH records, THREAT_SPAWN counts and closest distance. Scans `saves/*/` for `deathbackup/*.txt` (Death Backup mod) and per-save `stats/*.json` (`minecraft:deaths`, `damage_taken`, `damage_blocked_by_shield`, `killed_by`, top 5 `used`). Checks `<instance>/dump/` (Registry Dumper 3000: root entries, item registry `_entries.txt`, registries-written summary) and validates active `config/serilum/starterkit/kits/*.txt` files: line schema, brace balance, duplicate slot keys, and every kit item id against the dumped `minecraft:item` registry (flags unresolved ids).
 
 `src/run_audit.ts` orchestrates the stages and writes a human-readable Markdown report plus a canonical JSON report.
 
@@ -75,6 +76,7 @@ Options:
 | `--json` | Print canonical JSON to stdout instead of Markdown |
 | `--out <dir>` | Output directory for `audit-report.md` and `audit-report.json` (default `./reports`) |
 | `--profile <file>` | Extra spark profiler JSON export to scan (repeatable) |
+| `--include-archived` | Also scan `logs/*.log.gz` for KubeJS `[FORENSICS]` records (Stage 5) |
 
 Every run writes both `<out>/audit-report.md` and `<out>/audit-report.json`; stdout gets Markdown (or JSON with `--json`). Exit code is `0` when the audit completes (findings are reported, not treated as command failure), `2` for usage errors, `1` for I/O or invalid-rules errors.
 
@@ -141,6 +143,7 @@ mc-modpack-auditor/
     ├── 2_mixin_inspector.ts
     ├── 3_thread_forensics.ts
     ├── 4_spark_auditor.ts
+    ├── 5_forensics_auditor.ts       gameplay/death forensics, save + kit validation
     ├── run_audit.ts               CLI entrypoint
     └── lib/
         ├── instance.ts            log file loading
