@@ -492,7 +492,7 @@ export function renderReportMarkdown(report: AuditReport): string {
   lines.push("");
   const hooks = shader.render_hooks;
   lines.push(
-    `- mods/ exists: ${String(hooks.mods_dir_exists)}; jars scanned: ${hooks.jars_scanned}; jars with any hit: ${hooks.jars_with_hits}; tokens: ${hooks.tokens.map((t) => `\`${t}\``).join(", ")}`,
+    `- mods/ exists: ${String(hooks.mods_dir_exists)}; jars scanned: ${hooks.jars_scanned}; jars with any hit: ${hooks.jars_with_hits}; nested jar-in-jar archives scanned: ${hooks.nested_jars_scanned} (with hits: ${hooks.nested_jars.length}); tokens: ${hooks.tokens.map((t) => `\`${t}\``).join(", ")}`,
   );
   if (hooks.jars.length === 0) {
     lines.push("- No jar class files contain any scanned token.");
@@ -506,16 +506,33 @@ export function renderReportMarkdown(report: AuditReport): string {
       );
     }
   }
+  for (const nested of hooks.nested_jars) {
+    const hits = Object.entries(nested.hits)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    lines.push(
+      `- nested \`${nested.jar}\`: classes scanned=${nested.classes_scanned}; hits: ${hits}${nested.blit_classes.length === 0 ? "" : `; blit classes: ${nested.blit_classes.map((c) => `\`${c}\``).join(", ")}`}`,
+    );
+  }
+  if (hooks.nested_jars_skipped.length > 0) {
+    lines.push(`- nested jar-in-jar archives skipped (over scan limit): ${hooks.nested_jars_skipped.length}`);
+    for (const skipped of hooks.nested_jars_skipped) {
+      lines.push(`  - \`${skipped.jar}\` (${skipped.bytes} bytes)`);
+    }
+  }
   lines.push("");
-  lines.push(`#### glBlitFramebuffer calls (javap -p -c)`);
+  lines.push(`#### Blit call sites (javap -p -c)`);
   lines.push("");
   if (hooks.gl_blit_calls.length === 0) {
-    lines.push("No glBlitFramebuffer / glBlitNamedFramebuffer calls found in the disassembled classes.");
+    lines.push("No blit call sites found in the disassembled classes.");
   } else {
     for (const call of hooks.gl_blit_calls) {
       lines.push(
-        `- \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset}: \`${call.call}\` — mask=${call.mask_constant === null ? "n/a" : `${call.mask_name ?? "?"} (${call.mask_constant})`}; filter=${call.filter_constant === null ? "n/a" : `${call.filter_name ?? "?"} (${call.filter_constant})`}; depth bit=${String(call.uses_depth_bit)}`,
+        `- \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset} [${call.kind}]: \`${call.call}\` — mask=${call.mask_constant === null ? "n/a" : `${call.mask_name ?? "?"} (${call.mask_constant})`}; filter=${call.filter_constant === null ? "n/a" : `${call.filter_name ?? "?"} (${call.filter_constant})`}; depth bit=${String(call.uses_depth_bit)}`,
       );
+      if (call.kind === "copy_depth_from") {
+        lines.push("  - mask/filter are implied by vanilla RenderTarget.copyDepthFrom (GL_DEPTH_BUFFER_BIT, GL_NEAREST); not inferred from this class's bytecode");
+      }
       if (call.preceding_instructions.length > 0) {
         lines.push(`  - preceding instructions: ${call.preceding_instructions.map((i) => `\`${esc(i)}\``).join(" | ")}`);
       }
@@ -525,7 +542,7 @@ export function renderReportMarkdown(report: AuditReport): string {
   lines.push(`- Depth-mask candidates (mask includes GL_DEPTH_BUFFER_BIT): ${hooks.depth_blit_candidates.length}`);
   for (const call of hooks.depth_blit_candidates) {
     lines.push(
-      `  - \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset} mask=${call.mask_name ?? "?"} (${call.mask_constant ?? "?"})`,
+      `  - \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset} [${call.kind}] mask=${call.mask_name ?? "?"} (${call.mask_constant ?? "?"})`,
     );
   }
   for (const err of hooks.javap_errors) lines.push(`- javap error: ${err}`);

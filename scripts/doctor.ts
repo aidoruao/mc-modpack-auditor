@@ -7,7 +7,7 @@ import { parseRulesJson } from "../src/lib/rules.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.2.0";
+const TOOL_VERSION = "1.3.0";
 const MIN_NODE_MAJOR = 22;
 const MIN_NODE_MINOR = 18;
 

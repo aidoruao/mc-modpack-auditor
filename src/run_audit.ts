@@ -18,8 +18,8 @@ import type { AuditReport } from "./lib/report.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.2.0";
-const SCHEMA_VERSION = "1.2.0";
+const TOOL_VERSION = "1.3.0";
+const SCHEMA_VERSION = "1.3.0";
 
 interface CliOptions {
   instance: string | null;
@@ -215,7 +215,7 @@ async function main(): Promise<number> {
       .map((call) => `${call.jar}:${call.class}#${call.method}`)
       .join(", ");
     warnings.push(
-      `Shader pipeline: ${shaderSummary.render_hooks.depth_blit_candidates.length} glBlitFramebuffer call(s) with a GL_DEPTH_BUFFER_BIT mask found statically (candidates: ${candidates})`,
+      `Shader pipeline: ${shaderSummary.render_hooks.depth_blit_candidates.length} depth-mask blit call(s) found statically (candidates: ${candidates})`,
     );
   }
 

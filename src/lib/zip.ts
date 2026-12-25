@@ -214,6 +214,26 @@ function readEntry(source: Source, entry: ZipEntry): Buffer {
   throw new Error(`unsupported zip compression method ${entry.method} for ${entry.name}`);
 }
 
+function buildArchive(source: Source, label: string, closeFn: () => void): ZipArchive {
+  const location = locateCentralDirectory(source);
+  if (location.cd_offset + location.cd_size > source.size) {
+    throw new Error("central directory extends past end of file");
+  }
+  const cd = readAt(source, location.cd_offset, location.cd_size);
+  const entries = parseCentralDirectory(cd, location.total_entries);
+  return {
+    path: label,
+    entries,
+    read(entry: ZipEntry): Buffer {
+      return readEntry(source, entry);
+    },
+    readText(entry: ZipEntry): string {
+      return readEntry(source, entry).toString("utf8");
+    },
+    close: closeFn,
+  };
+}
+
 export function openZip(filePath: string): ZipArchive {
   const fd = openSync(filePath, "r");
   try {
@@ -229,27 +249,15 @@ export function openZip(filePath: string): ZipArchive {
       }
     }
     const source: Source = { fd, size, whole };
-    const location = locateCentralDirectory(source);
-    if (location.cd_offset + location.cd_size > size) {
-      throw new Error("central directory extends past end of file");
-    }
-    const cd = readAt(source, location.cd_offset, location.cd_size);
-    const entries = parseCentralDirectory(cd, location.total_entries);
-    return {
-      path: filePath,
-      entries,
-      read(entry: ZipEntry): Buffer {
-        return readEntry(source, entry);
-      },
-      readText(entry: ZipEntry): string {
-        return readEntry(source, entry).toString("utf8");
-      },
-      close(): void {
-        closeSync(fd);
-      },
-    };
+    return buildArchive(source, filePath, () => closeSync(fd));
   } catch (error) {
     closeSync(fd);
     throw error;
   }
+}
+
+/** Open a ZIP archive whose bytes are already in memory (e.g. a jar-in-jar nested jar). */
+export function openZipBuffer(buffer: Buffer, label: string): ZipArchive {
+  const source: Source = { fd: -1, size: buffer.length, whole: buffer };
+  return buildArchive(source, label, () => {});
 }

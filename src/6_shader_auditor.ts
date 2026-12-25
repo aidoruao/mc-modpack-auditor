@@ -11,7 +11,7 @@ import {
   stripBom,
 } from "./lib/util.ts";
 import { parseLogTimestamp } from "./lib/logline.ts";
-import { openZip } from "./lib/zip.ts";
+import { openZip, openZipBuffer } from "./lib/zip.ts";
 import type { ZipArchive, ZipEntry } from "./lib/zip.ts";
 
 // ---------------------------------------------------------------------------
@@ -136,12 +136,15 @@ export interface RenderHookJar {
   blit_classes: string[];
 }
 
+export type GlBlitKind = "gl_blit" | "gl_state_manager_blit" | "copy_depth_from";
+
 export interface GlBlitCall {
   jar: string;
   class: string;
   method: string;
   bytecode_offset: number;
   call: string;
+  kind: GlBlitKind;
   mask_constant: number | null;
   mask_name: string | null;
   filter_constant: number | null;
@@ -150,12 +153,22 @@ export interface GlBlitCall {
   preceding_instructions: string[];
 }
 
+export interface NestedJarScan {
+  jar: string;
+  classes_scanned: number;
+  hits: Record<string, number>;
+  blit_classes: string[];
+}
+
 export interface RenderHooksSummary {
   tokens: string[];
   mods_dir_exists: boolean;
   jars_scanned: number;
   jars_with_hits: number;
   jars: RenderHookJar[];
+  nested_jars_scanned: number;
+  nested_jars: NestedJarScan[];
+  nested_jars_skipped: Array<{ jar: string; bytes: number }>;
   gl_blit_calls: GlBlitCall[];
   depth_blit_candidates: GlBlitCall[];
   javap_errors: string[];
@@ -241,6 +254,8 @@ const TURBOFPS_FLAG_KEYS: readonly string[] = [
 const HOOK_TOKEN_DEFS: ReadonlyArray<{ id: string; needles: string[] }> = [
   { id: "glBlitFramebuffer", needles: ["glBlitFramebuffer"] },
   { id: "glBlitNamedFramebuffer", needles: ["glBlitNamedFramebuffer"] },
+  { id: "_glBlitFrameBuffer", needles: ["_glBlitFrameBuffer"] },
+  { id: "copyDepthFrom", needles: ["copyDepthFrom"] },
   { id: "glGenFramebuffers", needles: ["glGenFramebuffers"] },
   { id: "glFramebufferTexture", needles: ["glFramebufferTexture"] },
   { id: "GL30.glBlitFramebuffer", needles: ["org/lwjgl/opengl/GL30", "glBlitFramebuffer"] },
@@ -254,6 +269,17 @@ const HOOK_TOKENS: ReadonlyArray<{ id: string; needles: Buffer[] }> = HOOK_TOKEN
   id: token.id,
   needles: token.needles.map((needle) => Buffer.from(needle, "latin1")),
 }));
+
+/** Tokens whose classes are disassembled with javap -p -c and scanned for blit call sites. */
+const BLIT_TOKEN_IDS: ReadonlyArray<string> = [
+  "glBlitFramebuffer",
+  "glBlitNamedFramebuffer",
+  "_glBlitFrameBuffer",
+  "copyDepthFrom",
+];
+
+/** Nested jar-in-jar entries above this uncompressed size are skipped (limit protects memory). */
+const NESTED_JAR_LIMIT = 64 * 1024 * 1024;
 
 const GL_COLOR_BUFFER_BIT = 0x4000; // 16384
 const GL_DEPTH_BUFFER_BIT = 0x0100; // 256
@@ -1049,14 +1075,23 @@ function parseJavapBlitCalls(stdout: string, jarName: string): GlBlitCall[] {
     for (let idx = 0; idx < instructions.length; idx += 1) {
       const ins = instructions[idx];
       if (ins === undefined) continue;
-      if (!ins.rest.includes("glBlitFramebuffer") && !ins.rest.includes("glBlitNamedFramebuffer")) continue;
+      const isDirect = ins.rest.includes("glBlitFramebuffer") || ins.rest.includes("glBlitNamedFramebuffer");
+      const isGlStateManager = ins.rest.includes("_glBlitFrameBuffer");
+      const isCopyDepthFrom = ins.rest.includes("copyDepthFrom");
+      if (!isDirect && !isGlStateManager && !isCopyDepthFrom) continue;
       const targetMatch = /\/\/\s*(?:Interface)?Method\s+([^\s:]+)/.exec(ins.rest);
       if (targetMatch?.[1] === undefined) continue;
       const callTarget = targetMatch[1];
       let mask: number | null = null;
       let filter: number | null = null;
+      const kind: GlBlitKind = isCopyDepthFrom ? "copy_depth_from" : isGlStateManager ? "gl_state_manager_blit" : "gl_blit";
       const windowStart = Math.max(0, idx - 32);
-      for (let j = idx - 1; j >= windowStart; j -= 1) {
+      if (isCopyDepthFrom) {
+        // Vanilla 1.21.1 RenderTarget.copyDepthFrom blits GL_DEPTH_BUFFER_BIT with GL_NEAREST.
+        mask = GL_DEPTH_BUFFER_BIT;
+        filter = GL_NEAREST;
+      }
+      for (let j = idx - 1; j >= windowStart && !isCopyDepthFrom; j -= 1) {
         const prev = instructions[j];
         if (prev === undefined) continue;
         const value = intPushValue(prev.op, prev.rest);
@@ -1099,6 +1134,7 @@ function parseJavapBlitCalls(stdout: string, jarName: string): GlBlitCall[] {
         method: currentMethod,
         bytecode_offset: ins.offset,
         call: callTarget,
+        kind,
         mask_constant: mask,
         mask_name: mask === null ? null : glBlitMaskName(mask),
         filter_constant: filter,
@@ -1160,8 +1196,11 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
   const scanErrors: string[] = [];
   const javapErrors: string[] = [];
   const jars: RenderHookJar[] = [];
+  const nestedJars: NestedJarScan[] = [];
+  const nestedSkipped: Array<{ jar: string; bytes: number }> = [];
   const allCalls: GlBlitCall[] = [];
   let jarsScanned = 0;
+  let nestedJarsScanned = 0;
 
   if (dirExists(modsDir)) {
     const jarNames = listDirSorted(modsDir).filter((name) => name.endsWith(".jar") || name.endsWith(".jar.disabled"));
@@ -1193,11 +1232,64 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
             if (token.needles.every((needle) => data.indexOf(needle) >= 0)) matchedTokens.push(token.id);
           }
           for (const id of matchedTokens) hits.set(id, (hits.get(id) ?? 0) + 1);
-          if (matchedTokens.includes("glBlitFramebuffer") || matchedTokens.includes("glBlitNamedFramebuffer")) {
+          if (matchedTokens.some((id) => BLIT_TOKEN_IDS.includes(id))) {
             blitClasses.push(entry.name.slice(0, -".class".length).replace(/\//g, "."));
           }
         }
         blitClasses.sort(compareStrings);
+
+        // Jar-in-jar nested archives (e.g. sodium ships its classes under META-INF/jarjar/).
+        const nestedEntries = zip.entries
+          .filter((entry) => entry.name.toLowerCase().endsWith(".jar"))
+          .sort((a, b) => compareStrings(a.name, b.name));
+        for (const nestedEntry of nestedEntries) {
+          if (nestedEntry.uncompressed_size > NESTED_JAR_LIMIT) {
+            nestedSkipped.push({ jar: `${name}!${nestedEntry.name}`, bytes: nestedEntry.uncompressed_size });
+            continue;
+          }
+          nestedJarsScanned += 1;
+          let nestedZip: ZipArchive | null = null;
+          try {
+            nestedZip = openZipBuffer(zip.read(nestedEntry), `${name}!${nestedEntry.name}`);
+            const nestedClassEntries = nestedZip.entries
+              .filter((entry) => entry.name.endsWith(".class"))
+              .sort((a, b) => compareStrings(a.name, b.name));
+            const nestedHits = new Map<string, number>();
+            const nestedBlitClasses: string[] = [];
+            let nestedClassesScanned = 0;
+            for (const nestedClassEntry of nestedClassEntries) {
+              let data: Buffer;
+              try {
+                data = nestedZip.read(nestedClassEntry);
+              } catch (error) {
+                scanErrors.push(`${name}!${nestedEntry.name}: ${nestedClassEntry.name}: ${errorMessage(error)}`);
+                continue;
+              }
+              nestedClassesScanned += 1;
+              const matched: string[] = [];
+              for (const token of HOOK_TOKENS) {
+                if (token.needles.every((needle) => data.indexOf(needle) >= 0)) matched.push(token.id);
+              }
+              for (const id of matched) nestedHits.set(id, (nestedHits.get(id) ?? 0) + 1);
+              if (matched.some((id) => BLIT_TOKEN_IDS.includes(id))) {
+                nestedBlitClasses.push(nestedClassEntry.name.slice(0, -".class".length).replace(/\//g, "."));
+              }
+            }
+            nestedBlitClasses.sort(compareStrings);
+            if (nestedHits.size > 0) {
+              nestedJars.push({
+                jar: `${name}!${nestedEntry.name}`,
+                classes_scanned: nestedClassesScanned,
+                hits: sortedCounts(nestedHits),
+                blit_classes: nestedBlitClasses,
+              });
+            }
+          } catch (error) {
+            scanErrors.push(`${name}!${nestedEntry.name}: ${errorMessage(error)}`);
+          } finally {
+            if (nestedZip !== null) nestedZip.close();
+          }
+        }
         if (hits.size > 0) {
           jars.push({
             jar: name,
@@ -1241,6 +1333,9 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
     jars_scanned: jarsScanned,
     jars_with_hits: jars.length,
     jars,
+    nested_jars_scanned: nestedJarsScanned,
+    nested_jars: nestedJars,
+    nested_jars_skipped: nestedSkipped,
     gl_blit_calls: allCalls,
     depth_blit_candidates: depthCandidates,
     javap_errors: javapErrors.sort(compareStrings),
@@ -1348,6 +1443,19 @@ export async function auditShaders(instanceDir: string, options: ShaderAuditOpti
   if (turbofps.parse_error !== null) notes.push(`config/turbofps.json parse error: ${turbofps.parse_error}`);
   for (const err of renderHooks.scan_errors) notes.push(`Render-hook scan error: ${err}`);
   for (const err of renderHooks.javap_errors) notes.push(`Render-hook javap error: ${err}`);
+  if (renderHooks.nested_jars_skipped.length > 0) {
+    notes.push(
+      `${renderHooks.nested_jars_skipped.length} nested jar-in-jar archive(s) exceed the ${NESTED_JAR_LIMIT / (1024 * 1024)} MiB nested scan limit and were not scanned (listed in nested_jars_skipped).`,
+    );
+  }
+  const nestedBlit = renderHooks.nested_jars.filter((nested) => nested.blit_classes.length > 0);
+  if (nestedBlit.length > 0) {
+    notes.push(
+      `Nested jar-in-jar classes reference blit tokens (not disassembled; counts only): ${nestedBlit
+        .map((nested) => `${nested.jar} [${nested.blit_classes.join(", ")}]`)
+        .join("; ")}`,
+    );
+  }
 
   return {
     notes: notes.sort(compareStrings),
@@ -1368,6 +1476,7 @@ export async function auditShaders(instanceDir: string, options: ShaderAuditOpti
 // Exported for deterministic unit checks in downstream tooling.
 export const SHADER_AUDITOR_CONSTANTS = {
   context_lines: CONTEXT_LINES,
+  nested_jar_limit: NESTED_JAR_LIMIT,
   non_quad_spike_threshold: NON_QUAD_SPIKE_THRESHOLD,
   gl_depth_buffer_bit: GL_DEPTH_BUFFER_BIT,
   gl_color_buffer_bit: GL_COLOR_BUFFER_BIT,
