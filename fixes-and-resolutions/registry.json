@@ -1,0 +1,22 @@
+{
+  "schema_version": "1.0.0",
+  "fixes": [
+    {
+      "id": "depth-blit-stencil-compat",
+      "kind": "jar-install",
+      "title": "Depth-stencil compatibility shim for RenderTarget.copyDepthFrom",
+      "description": "Installs depth-stencil-compat-1.0.0.jar (a Mixin mod) into the instance mods/: at HEAD of RenderTarget.copyDepthFrom, if the source render target is stencil-enabled and the destination is not, enableStencil() is called on the destination once so the depth blit copies GL_DEPTH32F_STENCIL8 into GL_DEPTH32F_STENCIL8 instead of raising GL_INVALID_OPERATION id=1282. Keeps anthology (portal see-through) and kubejs (block highlight) enabled.",
+      "jar_source": "patches/depth-blit-stencil-compat/build/depth-stencil-compat-1.0.0.jar",
+      "jar_target_name": "depth-stencil-compat-1.0.0.jar",
+      "jar_sha256": "e0958c28142a5323acfa89b32b7d808895242b4781d0a1d940999d70f42af983",
+      "patch_dir": "patches/depth-blit-stencil-compat"
+    },
+    {
+      "id": "shader-budget-tuning",
+      "kind": "config-tuning",
+      "title": "Budget-only shader tuning: maxShadowRenderDistance",
+      "description": "Reads RENDER_FORENSICS v3 data from logs/latest.log and config/iris.properties, config/turbofps.json and the MakeUp sidecar; classifies every touched key as premise/budget/presentation; proposes a numeric-only change to config/iris.properties maxShadowRenderDistance (budget) derived from options.txt renderDistance. SHADOW_CASTING and all shader features stay enabled.",
+      "module": "tuning/shader-budget-tuning.ts"
+    }
+  ]
+}

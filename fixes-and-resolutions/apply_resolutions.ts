@@ -1,0 +1,744 @@
+#!/usr/bin/env node
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { dirExists, isRecord, listDirSorted, readTextFileOrNull, sha256Hex } from "../src/lib/util.ts";
+import { loadFixAuditReport } from "./lib/audit_report.ts";
+import type { FixAuditReport } from "./lib/audit_report.ts";
+import { analyseShaderBudget } from "./tuning/shader-budget-tuning.ts";
+import type { ShaderBudgetAnalysis } from "./tuning/shader-budget-tuning.ts";
+
+/**
+ * fixes-and-resolutions CLI — the mutation layer, strictly separate from the read-only
+ * auditor in src/ (src/run_audit.ts never imports anything from this directory).
+ *
+ *   --audit-report <path>  findings that authorize a fix (preconditions are checked)
+ *   --dry-run              default; prints preconditions, exact diffs, target jars, .bak paths
+ *   --apply                performs the actions: .bak.<UTC> backup, pre/post SHA-256 in state.json
+ *   --revert               restores .bak files / removes added jars and verifies SHA-256
+ *   --state <path>         state file (default: fixes-and-resolutions/state.json)
+ */
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_STATE = path.join(HERE, "state.json");
+
+interface RegistryFix {
+  id: string;
+  kind: string;
+  title: string;
+  description?: string;
+  jar_source?: string;
+  jar_target_name?: string;
+  jar_sha256?: string;
+  patch_dir?: string;
+  module?: string;
+}
+
+interface Registry {
+  schema_version: string;
+  fixes: RegistryFix[];
+}
+
+interface Precondition {
+  name: string;
+  ok: boolean;
+  detail: string;
+}
+
+interface FileEdit {
+  key: string;
+  old_value: string;
+  new_value: string;
+  line_number: number;
+  old_line: string;
+  new_line: string;
+}
+
+type Action =
+  | { type: "copy-jar"; source: string; target: string; target_existed: boolean; target_pre_sha256: string | null }
+  | { type: "edit-lines"; file: string; edits: FileEdit[] };
+
+interface FixPlan {
+  id: string;
+  kind: string;
+  title: string;
+  preconditions: Precondition[];
+  applicable: boolean;
+  actions: Action[];
+  notes: string[];
+  analysis: ShaderBudgetAnalysis | null;
+}
+
+interface AppliedEntry {
+  fix_id: string;
+  applied_at: string;
+  target: string;
+  action: "added" | "replaced" | "edited";
+  backup: string | null;
+  pre_sha256: string | null;
+  post_sha256: string;
+}
+
+interface HistoryEntry {
+  fix_id: string;
+  reverted_at: string;
+  target: string;
+  action: string;
+  backup: string | null;
+  restored_sha256: string | null;
+}
+
+interface StateFile {
+  schema_version: string;
+  applied: AppliedEntry[];
+  history: HistoryEntry[];
+}
+
+interface CliOptions {
+  auditReport: string | null;
+  dryRun: boolean;
+  apply: boolean;
+  revert: boolean;
+  statePath: string;
+  help: boolean;
+  error: string | null;
+}
+
+function usage(): string {
+  return [
+    "Usage: node fixes-and-resolutions/apply_resolutions.ts --audit-report <audit-report.json> [--dry-run | --apply]",
+    "       node fixes-and-resolutions/apply_resolutions.ts --revert [--state <path>]",
+    "",
+    "Options:",
+    "  --audit-report <path>  audit-report.json used as read-only input (preconditions are verified)",
+    "  --dry-run              print preconditions, exact diffs, target jars and .bak paths (default)",
+    "  --apply                apply applicable fixes (timestamped .bak.<UTC> backups, SHA-256 in state.json)",
+    "  --revert               restore backups / remove added jars and verify SHA-256",
+    "  --state <path>         state file (default: fixes-and-resolutions/state.json)",
+    "  --help                 show this help",
+  ].join("\n");
+}
+
+function parseArgs(argv: string[]): CliOptions {
+  const options: CliOptions = {
+    auditReport: null,
+    dryRun: false,
+    apply: false,
+    revert: false,
+    statePath: DEFAULT_STATE,
+    help: false,
+    error: null,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === "--help" || arg === "-h") options.help = true;
+    else if (arg === "--dry-run") options.dryRun = true;
+    else if (arg === "--apply") options.apply = true;
+    else if (arg === "--revert") options.revert = true;
+    else if (arg === "--audit-report") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--audit-report requires a path";
+        break;
+      }
+      options.auditReport = value;
+      i += 1;
+    } else if (arg === "--state") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--state requires a path";
+        break;
+      }
+      options.statePath = value;
+      i += 1;
+    } else if (arg.startsWith("--")) {
+      options.error = `unknown option: ${arg}`;
+      break;
+    } else {
+      options.error = `unexpected argument: ${arg}`;
+      break;
+    }
+  }
+  if (options.error === null) {
+    if (options.apply && options.revert) options.error = "--apply and --revert are mutually exclusive";
+    else if (options.dryRun && options.apply) options.error = "--dry-run and --apply are mutually exclusive";
+    else if (options.dryRun && options.revert) options.error = "--dry-run and --revert are mutually exclusive";
+  }
+  return options;
+}
+
+function utcStamp(date: Date): string {
+  return date.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+}
+
+function fileSha(filePath: string): string {
+  return sha256Hex(readFileSync(filePath));
+}
+
+function loadRegistry(): Registry {
+  const text = readTextFileOrNull(path.join(HERE, "registry.json"));
+  if (text === null) throw new Error("registry.json not found");
+  const parsed: unknown = JSON.parse(text);
+  if (!isRecord(parsed) || !Array.isArray(parsed.fixes)) throw new Error("registry.json has no fixes[]");
+  const fixes: RegistryFix[] = [];
+  for (const raw of parsed.fixes) {
+    if (!isRecord(raw)) continue;
+    if (typeof raw.id !== "string" || typeof raw.kind !== "string" || typeof raw.title !== "string") continue;
+    fixes.push({
+      id: raw.id,
+      kind: raw.kind,
+      title: raw.title,
+      description: typeof raw.description === "string" ? raw.description : undefined,
+      jar_source: typeof raw.jar_source === "string" ? raw.jar_source : undefined,
+      jar_target_name: typeof raw.jar_target_name === "string" ? raw.jar_target_name : undefined,
+      jar_sha256: typeof raw.jar_sha256 === "string" ? raw.jar_sha256 : undefined,
+      patch_dir: typeof raw.patch_dir === "string" ? raw.patch_dir : undefined,
+      module: typeof raw.module === "string" ? raw.module : undefined,
+    });
+  }
+  return { schema_version: typeof parsed.schema_version === "string" ? parsed.schema_version : "1.0.0", fixes };
+}
+
+// ---------------------------------------------------------------------------
+// Planning (read-only)
+// ---------------------------------------------------------------------------
+
+function planDepthCompat(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
+  const pre: Precondition[] = [];
+  const notes: string[] = [];
+
+  const candidate = report.depth_blit_candidates.find(
+    (c) => c.class.includes("HighlightRenderer$ShaderChain") && c.method === "clearDepth",
+  );
+  pre.push({
+    name: "report: depth_blit_candidate kubejs HighlightRenderer$ShaderChain#clearDepth",
+    ok: candidate !== undefined,
+    detail: candidate
+      ? `${candidate.jar} ${candidate.class}#${candidate.method} (${candidate.kind})`
+      : `not in depth_blit_candidates (${report.depth_blit_candidates.length} candidate(s))`,
+  });
+
+  const msgKey = Object.keys(report.gl_errors.by_message).find(
+    (m) => m.includes("Depth formats do not match") && (report.gl_errors.by_message[m] ?? 0) > 0,
+  );
+  pre.push({
+    name: "report: GL error 'Depth formats do not match' observed",
+    ok: msgKey !== undefined,
+    detail: msgKey !== undefined ? `count=${report.gl_errors.by_message[msgKey] ?? 0}` : `gl_errors.total=${report.gl_errors.total}`,
+  });
+
+  const modsDir = path.join(instanceDir, "mods");
+  const modEntries = dirExists(modsDir) ? listDirSorted(modsDir) : [];
+  const kubejs = modEntries.find((n) => /^kubejs.*\.jar$/.test(n));
+  const anthology = modEntries.find((n) => /^anthology.*\.jar$/.test(n));
+  const anthologyDisabled = modEntries.find((n) => /^anthology.*\.jar\.disabled$/.test(n));
+  pre.push({
+    name: "instance: kubejs jar enabled in mods/",
+    ok: kubejs !== undefined,
+    detail: kubejs ?? "no kubejs*.jar in mods/",
+  });
+  pre.push({
+    name: "instance: anthology jar enabled in mods/",
+    ok: anthology !== undefined,
+    detail: anthology ?? (anthologyDisabled ? `${anthologyDisabled} is disabled; re-enable anthology first` : "no anthology*.jar in mods/"),
+  });
+
+  let source: string | null = null;
+  let target = "";
+  let targetExisted = false;
+  let targetPre: string | null = null;
+  if (fix.jar_source !== undefined) {
+    source = path.join(HERE, fix.jar_source);
+    const exists = existsSync(source);
+    pre.push({ name: "fix: built compat jar present", ok: exists, detail: source });
+    if (exists) {
+      const actual = fileSha(source);
+      const matches = fix.jar_sha256 !== undefined && actual === fix.jar_sha256;
+      pre.push({
+        name: "fix: compat jar sha256 matches registry.json",
+        ok: matches,
+        detail: `sha256=${actual}${matches ? "" : ` registry=${fix.jar_sha256 ?? "(none)"}`}`,
+      });
+      const targetName = fix.jar_target_name ?? path.basename(source);
+      target = path.join(modsDir, targetName);
+      targetExisted = existsSync(target);
+      targetPre = targetExisted ? fileSha(target) : null;
+    }
+  } else {
+    pre.push({ name: "fix: registry jar_source", ok: false, detail: "registry entry has no jar_source" });
+  }
+
+  const actions: Action[] = [];
+  if (source !== null && target.length > 0) {
+    actions.push({ type: "copy-jar", source, target, target_existed: targetExisted, target_pre_sha256: targetPre });
+  }
+  if (fix.description !== undefined) notes.push(fix.description);
+  return {
+    id: fix.id,
+    kind: fix.kind,
+    title: fix.title,
+    preconditions: pre,
+    applicable: pre.every((p) => p.ok),
+    actions,
+    notes,
+    analysis: null,
+  };
+}
+
+function planShaderBudget(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
+  const analysis = analyseShaderBudget(instanceDir, report);
+  const pre: Precondition[] = [];
+  const notes: string[] = [...analysis.notes];
+
+  pre.push({
+    name: "report: iris enableShaders=true",
+    ok: report.iris.enable_shaders === true,
+    detail: `enable_shaders=${String(report.iris.enable_shaders)}`,
+  });
+  const packName = report.iris.shader_pack;
+  const packPresent = packName !== null && report.shaderpacks.some((p) => p.name === packName);
+  pre.push({
+    name: "report: configured shaderpack present in shaderpacks/",
+    ok: packPresent,
+    detail: packName ?? "shaderPack=null",
+  });
+  pre.push({
+    name: "report: RENDER_FORENSICS telemetry present",
+    ok: report.render_forensics_records > 0,
+    detail: `render_forensics_records=${report.render_forensics_records}`,
+  });
+  pre.push({
+    name: "report: maxShadowRenderDistance in the report equals the live config",
+    ok:
+      report.iris.max_shadow_render_distance !== null &&
+      report.iris.max_shadow_render_distance === analysis.live_max_shadow_render_distance,
+    detail: `report=${report.iris.max_shadow_render_distance ?? "null"} live=${analysis.live_max_shadow_render_distance ?? "null"}`,
+  });
+  pre.push({
+    name: "report: renderDistance in the report equals the live options.txt (when the report carries it)",
+    ok:
+      report.options_render_distance === null ||
+      analysis.live_render_distance === null ||
+      report.options_render_distance === analysis.live_render_distance,
+    detail: `report=${report.options_render_distance ?? "n/a"} live=${analysis.live_render_distance ?? "n/a"}`,
+  });
+  pre.push({
+    name: "tuning: at least one numeric-only budget proposal",
+    ok: analysis.proposals.length > 0,
+    detail:
+      analysis.proposals.length === 0
+        ? "none (current value already within the budget rule or missing data)"
+        : analysis.proposals.map((p) => `${p.key}: ${p.current} -> ${p.proposed}`).join("; "),
+  });
+
+  const irisPath = path.join(instanceDir, "config", "iris.properties");
+  const irisText = readTextFileOrNull(irisPath);
+  const edits: FileEdit[] = [];
+  if (irisText !== null) {
+    const rawLines = irisText.split(/\r?\n/);
+    for (const proposal of analysis.proposals) {
+      if (proposal.file !== "config/iris.properties") continue;
+      let found = -1;
+      for (let i = 0; i < rawLines.length; i += 1) {
+        const trimmed = (rawLines[i] ?? "").trim();
+        if (trimmed.startsWith(`${proposal.key}=`) || trimmed.startsWith(`${proposal.key} =`)) {
+          found = i;
+          break;
+        }
+      }
+      if (found < 0) continue;
+      const oldLine = rawLines[found] ?? "";
+      const eq = oldLine.indexOf("=");
+      if (eq < 0) continue;
+      const newLine = `${oldLine.slice(0, eq + 1)}${proposal.proposed}`;
+      edits.push({
+        key: proposal.key,
+        old_value: proposal.current,
+        new_value: proposal.proposed,
+        line_number: found + 1,
+        old_line: oldLine,
+        new_line: newLine,
+      });
+    }
+  }
+  pre.push({
+    name: "instance: iris.properties line found for every proposal",
+    ok: analysis.proposals.length > 0 && edits.length === analysis.proposals.length,
+    detail:
+      irisText === null
+        ? "config/iris.properties not found"
+        : `${edits.length}/${analysis.proposals.length} line(s) located`,
+  });
+
+  const actions: Action[] = edits.length > 0 ? [{ type: "edit-lines", file: irisPath, edits }] : [];
+  return {
+    id: fix.id,
+    kind: fix.kind,
+    title: fix.title,
+    preconditions: pre,
+    applicable: pre.every((p) => p.ok),
+    actions,
+    notes,
+    analysis,
+  };
+}
+
+function planAll(instanceDir: string, report: FixAuditReport, registry: Registry): FixPlan[] {
+  const plans: FixPlan[] = [];
+  for (const fix of registry.fixes) {
+    if (fix.id === "depth-blit-stencil-compat") plans.push(planDepthCompat(instanceDir, report, fix));
+    else if (fix.id === "shader-budget-tuning") plans.push(planShaderBudget(instanceDir, report, fix));
+    else {
+      plans.push({
+        id: fix.id,
+        kind: fix.kind,
+        title: fix.title,
+        preconditions: [{ name: "registry: known fix id", ok: false, detail: `no planner for ${fix.id}` }],
+        applicable: false,
+        actions: [],
+        notes: [],
+        analysis: null,
+      });
+    }
+  }
+  return plans;
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+function printPlan(plan: FixPlan, index: number, total: number): void {
+  console.log(`[${index + 1}/${total}] ${plan.id} — ${plan.title}`);
+  for (const p of plan.preconditions) {
+    console.log(`    [${p.ok ? "ok" : "FAIL"}] ${p.name}: ${p.detail}`);
+  }
+  console.log(`    status: ${plan.applicable ? "APPLICABLE" : "REFUSED (preconditions not met)"}`);
+  if (plan.applicable && plan.actions.length > 0) {
+    console.log("    planned actions:");
+    for (const action of plan.actions) {
+      if (action.type === "copy-jar") {
+        console.log(`      copy-jar: ${action.source}`);
+        console.log(`        -> ${action.target}`);
+        console.log(
+          action.target_existed
+            ? `        target exists (sha256=${action.target_pre_sha256 ?? "?"}); backup (on --apply): <target>.bak.<UTC>`
+            : "        target does not exist (new file; no backup needed)",
+        );
+      } else {
+        console.log(`      edit-lines: ${action.file}`);
+        for (const e of action.edits) {
+          console.log(`        line ${e.line_number}: - ${e.old_line}`);
+          console.log(`        line ${e.line_number}: + ${e.new_line}`);
+        }
+        console.log(`        backup (on --apply): <file>.bak.<UTC>`);
+      }
+    }
+  }
+  if (plan.analysis !== null) {
+    const a = plan.analysis;
+    const byClass = { premise: 0, budget: 0, presentation: 0 };
+    for (const c of a.classifications) byClass[c.classification] += 1;
+    console.log(
+      `    key classifications: ${a.classifications.length} key(s) — premise=${byClass.premise}, budget=${byClass.budget}, presentation=${byClass.presentation}; changed=${a.proposals.length}`,
+    );
+    const on = a.render_timing.frames.shader_on;
+    const off = a.render_timing.frames.shader_off;
+    console.log(
+      `    render timing: shader-on median fps=${on?.median_fps ?? "n/a"} (windows=${on?.windows ?? 0}), shader-off median fps=${off?.median_fps ?? "n/a"} (windows=${off?.windows ?? 0}), script versions=[${a.render_timing.script_versions.join(",")}]`,
+    );
+    for (const p of a.proposals) console.log(`    rationale: ${p.rationale}`);
+  }
+  for (const note of plan.notes) console.log(`    note: ${note}`);
+  console.log("");
+}
+
+// ---------------------------------------------------------------------------
+// State
+// ---------------------------------------------------------------------------
+
+function loadState(statePath: string): StateFile {
+  const text = readTextFileOrNull(statePath);
+  if (text === null) return { schema_version: "1.0.0", applied: [], history: [] };
+  const parsed: unknown = JSON.parse(text);
+  if (!isRecord(parsed)) throw new Error(`state file is not an object: ${statePath}`);
+  const applied: AppliedEntry[] = [];
+  if (Array.isArray(parsed.applied)) {
+    for (const raw of parsed.applied) {
+      if (!isRecord(raw)) continue;
+      if (
+        typeof raw.fix_id === "string" &&
+        typeof raw.applied_at === "string" &&
+        typeof raw.target === "string" &&
+        (raw.action === "added" || raw.action === "replaced" || raw.action === "edited") &&
+        typeof raw.post_sha256 === "string"
+      ) {
+        applied.push({
+          fix_id: raw.fix_id,
+          applied_at: raw.applied_at,
+          target: raw.target,
+          action: raw.action,
+          backup: typeof raw.backup === "string" ? raw.backup : null,
+          pre_sha256: typeof raw.pre_sha256 === "string" ? raw.pre_sha256 : null,
+          post_sha256: raw.post_sha256,
+        });
+      }
+    }
+  }
+  const history: HistoryEntry[] = [];
+  if (Array.isArray(parsed.history)) {
+    for (const raw of parsed.history) {
+      if (!isRecord(raw)) continue;
+      history.push({
+        fix_id: typeof raw.fix_id === "string" ? raw.fix_id : "",
+        reverted_at: typeof raw.reverted_at === "string" ? raw.reverted_at : "",
+        target: typeof raw.target === "string" ? raw.target : "",
+        action: typeof raw.action === "string" ? raw.action : "",
+        backup: typeof raw.backup === "string" ? raw.backup : null,
+        restored_sha256: typeof raw.restored_sha256 === "string" ? raw.restored_sha256 : null,
+      });
+    }
+  }
+  return { schema_version: "1.0.0", applied, history };
+}
+
+function saveState(statePath: string, state: StateFile): void {
+  mkdirSync(path.dirname(statePath), { recursive: true });
+  const tmp = `${statePath}.tmp-${process.pid}`;
+  writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: "utf8" });
+  renameSync(tmp, statePath);
+}
+
+/** A backup path that does not exist yet: `<target>.bak.<UTC-with-millis>`; never overwrite an earlier backup. */
+function uniqueBackupPath(target: string, when: Date): string {
+  const base = `${target}.bak.${utcStamp(when)}`;
+  if (!existsSync(base)) return base;
+  for (let n = 1; n < 1000; n += 1) {
+    const candidate = `${base}-${n}`;
+    if (!existsSync(candidate)) return candidate;
+  }
+  throw new Error(`could not find a free backup name for ${target}`);
+}
+
+// ---------------------------------------------------------------------------
+// Apply / revert
+// ---------------------------------------------------------------------------
+
+function applyEditsToText(text: string, edits: FileEdit[]): string {
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const hadTrailing = text.endsWith("\n");
+  const lines = text.split(/\r?\n/);
+  if (hadTrailing && lines[lines.length - 1] === "") lines.pop();
+  for (const edit of edits) {
+    const idx = edit.line_number - 1;
+    if (lines[idx] !== edit.old_line) {
+      throw new Error(`line ${edit.line_number} changed since planning: expected ${JSON.stringify(edit.old_line)}`);
+    }
+    lines[idx] = edit.new_line;
+  }
+  return `${lines.join(eol)}${hadTrailing ? eol : ""}`;
+}
+
+function runApply(plans: FixPlan[], statePath: string): number {
+  const state = loadState(statePath);
+  let appliedCount = 0;
+  let refusedCount = 0;
+  for (const plan of plans) {
+    if (!plan.applicable) {
+      refusedCount += 1;
+      console.log(`REFUSED ${plan.id} (preconditions not met); nothing applied for this fix.`);
+      continue;
+    }
+    for (const action of plan.actions) {
+      // Each action is recorded in state.json immediately after it happens (atomic tmp+rename),
+      // so a later failure or a crash never leaves an earlier mutation unrevertable.
+      const now = new Date();
+      if (action.type === "copy-jar") {
+        if (existsSync(action.target)) {
+          const pre = fileSha(action.target);
+          const backup = uniqueBackupPath(action.target, now);
+          copyFileSync(action.target, backup);
+          if (fileSha(backup) !== pre) throw new Error(`backup verification failed: ${backup}`);
+          copyFileSync(action.source, action.target);
+          const post = fileSha(action.target);
+          state.applied.push({ fix_id: plan.id, applied_at: now.toISOString(), target: action.target, action: "replaced", backup, pre_sha256: pre, post_sha256: post });
+          saveState(statePath, state);
+          console.log(`APPLIED ${plan.id}: replaced ${action.target}`);
+          console.log(`  backup=${backup} pre_sha256=${pre} post_sha256=${post}`);
+        } else {
+          mkdirSync(path.dirname(action.target), { recursive: true });
+          copyFileSync(action.source, action.target);
+          const post = fileSha(action.target);
+          state.applied.push({ fix_id: plan.id, applied_at: now.toISOString(), target: action.target, action: "added", backup: null, pre_sha256: null, post_sha256: post });
+          saveState(statePath, state);
+          console.log(`APPLIED ${plan.id}: added ${action.target}`);
+          console.log(`  post_sha256=${post}`);
+        }
+        appliedCount += 1;
+      } else {
+        const text = readTextFileOrNull(action.file);
+        if (text === null) throw new Error(`file missing: ${action.file}`);
+        const pre = fileSha(action.file);
+        const newText = applyEditsToText(text, action.edits);
+        const backup = uniqueBackupPath(action.file, now);
+        copyFileSync(action.file, backup);
+        if (fileSha(backup) !== pre) throw new Error(`backup verification failed: ${backup}`);
+        writeFileSync(action.file, newText, { encoding: "utf8" });
+        const post = fileSha(action.file);
+        state.applied.push({ fix_id: plan.id, applied_at: now.toISOString(), target: action.file, action: "edited", backup, pre_sha256: pre, post_sha256: post });
+        saveState(statePath, state);
+        console.log(`APPLIED ${plan.id}: edited ${action.file}`);
+        for (const e of action.edits) {
+          console.log(`  line ${e.line_number}: - ${e.old_line}`);
+          console.log(`  line ${e.line_number}: + ${e.new_line}`);
+        }
+        console.log(`  backup=${backup} pre_sha256=${pre} post_sha256=${post}`);
+        appliedCount += 1;
+      }
+    }
+  }
+  if (appliedCount > 0) saveState(statePath, state);
+  console.log(`\nApplied ${appliedCount} action(s); refused ${refusedCount} fix(es). State: ${statePath}`);
+  if (appliedCount === 0) {
+    console.error("Nothing was applied (no fix had its preconditions verified).");
+    return 3;
+  }
+  return 0;
+}
+
+function runRevert(statePath: string): number {
+  const state = loadState(statePath);
+  if (state.applied.length === 0) {
+    console.log("Nothing to revert (state.json has no applied entries).");
+    return 0;
+  }
+  let failed = false;
+  while (state.applied.length > 0) {
+    const entry = state.applied[state.applied.length - 1];
+    if (entry === undefined) break;
+    try {
+      if (entry.action === "added") {
+        if (!existsSync(entry.target)) throw new Error(`added file missing: ${entry.target}`);
+        const sha = fileSha(entry.target);
+        if (sha !== entry.post_sha256) throw new Error(`refusing to remove ${entry.target}: sha256 ${sha} != recorded post ${entry.post_sha256}`);
+        unlinkSync(entry.target);
+        state.applied.pop();
+        state.history.push({ fix_id: entry.fix_id, reverted_at: new Date().toISOString(), target: entry.target, action: entry.action, backup: entry.backup, restored_sha256: null });
+        saveState(statePath, state);
+        console.log(`REVERTED ${entry.fix_id}: removed added file ${entry.target} (sha256=${sha})`);
+      } else {
+        if (!existsSync(entry.target)) throw new Error(`target missing: ${entry.target}`);
+        const currentSha = fileSha(entry.target);
+        if (currentSha !== entry.post_sha256) {
+          throw new Error(`refusing to restore ${entry.target}: current sha256 ${currentSha} != recorded post ${entry.post_sha256} (file changed after apply)`);
+        }
+        if (entry.backup === null || !existsSync(entry.backup)) throw new Error(`backup missing for ${entry.target}: ${entry.backup ?? "(null)"}`);
+        const backupSha = fileSha(entry.backup);
+        if (backupSha !== entry.pre_sha256) throw new Error(`backup sha256 ${backupSha} != recorded pre ${entry.pre_sha256 ?? "(null)"}`);
+        copyFileSync(entry.backup, entry.target);
+        const restored = fileSha(entry.target);
+        if (restored !== entry.pre_sha256) throw new Error(`restored sha256 ${restored} != recorded pre ${entry.pre_sha256 ?? "(null)"}`);
+        state.applied.pop();
+        state.history.push({ fix_id: entry.fix_id, reverted_at: new Date().toISOString(), target: entry.target, action: entry.action, backup: entry.backup, restored_sha256: restored });
+        saveState(statePath, state);
+        console.log(`REVERTED ${entry.fix_id}: restored ${entry.target} from ${entry.backup} (sha256=${restored})`);
+      }
+    } catch (error) {
+      failed = true;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`REVERT FAILED for ${entry.fix_id} (${entry.target}): ${message}`);
+      break;
+    }
+  }
+  saveState(statePath, state);
+  console.log(`\nState: ${statePath} (remaining applied entries: ${state.applied.length})`);
+  return failed ? 1 : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Main
+// ---------------------------------------------------------------------------
+
+function main(argv: string[]): number {
+  const options = parseArgs(argv);
+  if (options.help) {
+    process.stdout.write(`${usage()}\n`);
+    return 0;
+  }
+  if (options.error !== null) {
+    process.stderr.write(`Error: ${options.error}\n\n${usage()}\n`);
+    return 2;
+  }
+  if (options.revert) {
+    try {
+      return runRevert(options.statePath);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`Error: ${message}\n`);
+      return 1;
+    }
+  }
+  if (options.auditReport === null) {
+    process.stderr.write(`Error: --audit-report is required for dry-run/apply\n\n${usage()}\n`);
+    return 2;
+  }
+
+  let report: FixAuditReport;
+  try {
+    report = loadFixAuditReport(path.resolve(options.auditReport));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`Error: ${message}\n`);
+    return 1;
+  }
+  if (!dirExists(report.instance_path)) {
+    process.stderr.write(`Error: instance path from audit report not found: ${report.instance_path}\n`);
+    return 1;
+  }
+
+  let registry: Registry;
+  try {
+    registry = loadRegistry();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`Error: ${message}\n`);
+    return 1;
+  }
+
+  const plans = planAll(report.instance_path, report, registry);
+  const mode = options.apply ? "apply" : "dry-run";
+  console.log(`fixes-and-resolutions — ${mode}${options.apply ? "" : " (no files changed)"}`);
+  console.log(`audit report: ${path.resolve(options.auditReport)} (schema ${report.schema_version})`);
+  console.log(`instance: ${report.instance_path}`);
+  console.log("");
+
+  for (let i = 0; i < plans.length; i += 1) {
+    const plan = plans[i];
+    if (plan === undefined) continue;
+    printPlan(plan, i, plans.length);
+  }
+  const applicable = plans.filter((p) => p.applicable).length;
+  const refused = plans.length - applicable;
+  console.log(`Summary: ${applicable} applicable, ${refused} refused.`);
+
+  if (!options.apply) {
+    console.log("Dry-run: nothing was written. Re-run with --apply to execute the applicable fixes.");
+    return 0;
+  }
+  try {
+    return runApply(plans, options.statePath);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`Error: apply failed: ${message}\n`);
+    return 1;
+  }
+}
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  const message = error instanceof Error ? error.stack ?? error.message : String(error);
+  process.stderr.write(`Error: ${message}\n`);
+  process.exitCode = 1;
+}

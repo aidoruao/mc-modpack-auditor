@@ -12,14 +12,15 @@ import { auditThreadForensics } from "./3_thread_forensics.ts";
 import { auditSpark } from "./4_spark_auditor.ts";
 import { auditForensics } from "./5_forensics_auditor.ts";
 import { auditShaders } from "./6_shader_auditor.ts";
+import { auditGlTrace } from "./7_gl_trace_auditor.ts";
 import { renderReportMarkdown } from "./lib/markdown.ts";
 import type { AuditReport } from "./lib/report.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.3.0";
-const SCHEMA_VERSION = "1.3.0";
+const TOOL_VERSION = "1.4.0";
+const SCHEMA_VERSION = "1.4.0";
 
 interface CliOptions {
   instance: string | null;
@@ -42,7 +43,7 @@ function usage(): string {
     "  --json             Print the deterministic JSON report to stdout instead of Markdown",
     "  --out <dir>        Directory for audit-report.md / audit-report.json (default: ./reports)",
     "  --profile <file>   Additional spark profiler JSON export to scan (repeatable)",
-    "  --include-archived Also scan logs/*.log.gz for KubeJS [FORENSICS] records",
+    "  --include-archived Also scan logs/*.log.gz for KubeJS [FORENSICS] records (Stage 5) and [GL_FORENSICS] records (Stage 7)",
     "  --help             Show this help",
   ].join("\n");
 }
@@ -156,6 +157,10 @@ async function main(): Promise<number> {
   const shaderSummary = await auditShaders(instanceDir, {
     latest_log_text: logs.latest_log.exists ? logs.latest_log.text : null,
   });
+  const glTraceSummary = auditGlTrace(instanceDir, {
+    include_archived: options.includeArchived,
+    latest_log_text: logs.latest_log.exists ? logs.latest_log.text : null,
+  });
 
   const criticalFindings: string[] = [];
   const warnings: string[] = [];
@@ -219,6 +224,21 @@ async function main(): Promise<number> {
     );
   }
 
+  if (glTraceSummary.malformed_lines > 0) {
+    warnings.push(`GL trace: ${glTraceSummary.malformed_lines} malformed [GL_FORENSICS] line(s) in scanned logs`);
+  }
+  if (glTraceSummary.traces.length > 0) {
+    const callers = Object.entries(glTraceSummary.by_caller_mod)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    const mutators = Object.entries(glTraceSummary.by_mutator_mod)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    warnings.push(
+      `GL trace: ${glTraceSummary.traces.length} unique GL error trace(s); callers: ${callers.length === 0 ? "none" : callers}; mutators: ${mutators.length === 0 ? "none" : mutators}`,
+    );
+  }
+
   const report: AuditReport = {
     schema_version: SCHEMA_VERSION,
     tool: { name: TOOL_NAME, version: TOOL_VERSION },
@@ -230,6 +250,7 @@ async function main(): Promise<number> {
     spark_auditor: sparkSummary,
     forensics: forensicsSummary,
     shader_pipeline: shaderSummary,
+    gl_trace: glTraceSummary,
   };
 
   const jsonText = canonicalJson(report);

@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="glforensics"
+version="1.0.0"
+displayName="GL Forensics"
+description='''Read-only OpenGL debug trace recorder. Writes [GL_FORENSICS] JSON lines (first occurrence per id+message): caller stack, resolved caller mod, and the last FBO mutations (enableStencil / createBuffers / copyDepthFrom) seen on the render thread.'''
+
+[[dependencies.glforensics]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.0,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.glforensics]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1]"
+    ordering="NONE"
+    side="CLIENT"
+
+[[mixins]]
+config="glforensics.mixins.json"

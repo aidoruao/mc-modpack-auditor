@@ -571,5 +571,55 @@ export function renderReportMarkdown(report: AuditReport): string {
   for (const note of shader.notes) lines.push(`- ${note}`);
   lines.push("");
 
+  const glTrace = report.gl_trace;
+  lines.push(`## 7. GL trace (gl-forensics companion mod)`);
+  lines.push("");
+  for (const s of glTrace.sources) {
+    lines.push(`- Source \`${s.file}\`: exists=${String(s.exists)}, ${s.bytes} bytes, ${s.lines} lines`);
+  }
+  lines.push(
+    `- Lines with \`[GL_FORENSICS]\` prefix: ${glTrace.lines_with_prefix}; parsed GL_ERROR_TRACE records: ${glTrace.parsed_records}; malformed: ${glTrace.malformed_lines}; other events: ${glTrace.non_error_records}`,
+  );
+  const callerSummary = Object.entries(glTrace.by_caller_mod)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(", ");
+  const mutatorSummary = Object.entries(glTrace.by_mutator_mod)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(", ");
+  lines.push(`- By caller mod: ${callerSummary.length === 0 ? "none" : callerSummary}`);
+  lines.push(`- By mutator mod (recent_fbo_mutations caller_mod): ${mutatorSummary.length === 0 ? "none" : mutatorSummary}`);
+  lines.push("");
+  if (glTrace.traces.length === 0) {
+    lines.push("No GL error traces recorded.");
+  } else {
+    for (const trace of glTrace.traces) {
+      lines.push(
+        `- **id=${trace.id ?? "n/a"} \`${esc(trace.message)}\`** — occurrences: ${trace.occurrences}; caller: ${trace.caller_mod ?? "unknown"}; frame: \`${trace.caller_class ?? "?"}#${trace.caller_method ?? "?"}(${trace.caller_line ?? "?"})\`; first ${trace.first_timestamp ?? "n/a"}; last ${trace.last_timestamp ?? "n/a"}`,
+      );
+      lines.push(`  - mutator mods: ${trace.mutator_mods.length === 0 ? "none" : trace.mutator_mods.join(", ")}`);
+      if (trace.stack.length > 0) {
+        lines.push(`  - stack (${trace.stack.length}):`);
+        for (const frame of trace.stack) lines.push(`    - \`${esc(frame)}\``);
+      }
+      if (trace.recent_fbo_mutations.length > 0) {
+        lines.push(`  - recent FBO mutations (${trace.recent_fbo_mutations.length}):`);
+        for (const m of trace.recent_fbo_mutations) {
+          const src =
+            m.source_fbo_id === null
+              ? ""
+              : `; source fbo=${m.source_fbo_id} stencil=${String(m.source_stencil_enabled)} depth_format=${m.source_depth_format ?? "?"}`;
+          lines.push(
+            `    - seq=${m.seq ?? "?"} ${m.event ?? "?"} fbo=${m.fbo_id ?? "?"} ${m.width ?? "?"}x${m.height ?? "?"} stencil=${String(m.stencil_enabled)} depth_format=${m.depth_format ?? "?"}${src}; caller=${m.caller_mod ?? "unknown"} ${m.caller_class ?? "?"}#${m.caller_method ?? "?"}(${m.caller_line ?? "?"})`,
+          );
+        }
+      }
+    }
+  }
+  if (glTrace.notes.length > 0) {
+    lines.push(`- Notes:`);
+    for (const note of glTrace.notes) lines.push(`  - ${note}`);
+  }
+  lines.push("");
+
   return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }

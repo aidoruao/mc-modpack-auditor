@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "glforensics.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "GlDebugMixin",
+    "RenderTargetStencilMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

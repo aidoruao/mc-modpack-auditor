@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="depthstencilcompat"
+version="1.0.0"
+displayName="Depth-Stencil Compat"
+description='''Reversible compatibility shim for NeoForge 1.21.1 RenderTarget.copyDepthFrom: when the source target is stencil-enabled and the destination is not, the destination is upgraded with RenderTarget.enableStencil() before the depth blit, so GL_DEPTH32F_STENCIL8 copies into GL_DEPTH32F_STENCIL8 instead of raising GL_INVALID_OPERATION (id=1282, "Depth formats do not match").'''
+
+[[dependencies.depthstencilcompat]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.0,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.depthstencilcompat]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1]"
+    ordering="NONE"
+    side="CLIENT"
+
+[[mixins]]
+config="depthstencilcompat.mixins.json"

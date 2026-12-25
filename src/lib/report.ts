@@ -4,6 +4,7 @@ import type { ThreadForensicsSummary } from "../3_thread_forensics.ts";
 import type { SparkAuditorSummary } from "../4_spark_auditor.ts";
 import type { ForensicsReport } from "../5_forensics_auditor.ts";
 import type { ShaderReport } from "../6_shader_auditor.ts";
+import type { GlTraceReport } from "../7_gl_trace_auditor.ts";
 
 export interface AuditReport {
   schema_version: string;
@@ -25,4 +26,5 @@ export interface AuditReport {
   spark_auditor: SparkAuditorSummary;
   forensics: ForensicsReport;
   shader_pipeline: ShaderReport;
+  gl_trace: GlTraceReport;
 }
