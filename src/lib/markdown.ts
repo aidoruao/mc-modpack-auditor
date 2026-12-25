@@ -333,5 +333,226 @@ export function renderReportMarkdown(report: AuditReport): string {
   for (const note of forensics.notes) lines.push(`- Note: ${note}`);
   lines.push("");
 
+
+  const shader = report.shader_pipeline;
+  lines.push(`## 6. Shader & render pipeline`);
+  lines.push("");
+  lines.push(`### Iris configuration (\`${shader.iris.path}\`)`);
+  lines.push("");
+  if (!shader.iris.exists) {
+    lines.push("- File not found.");
+  } else {
+    lines.push(
+      `- enableShaders=${shader.iris.enable_shaders === null ? "n/a" : String(shader.iris.enable_shaders)}; shaderPack=${shader.iris.shader_pack ?? "n/a"} (present in shaderpacks/: ${shader.iris.configured_pack_present === null ? "n/a" : String(shader.iris.configured_pack_present)}); maxShadowRenderDistance=${shader.iris.max_shadow_render_distance === null ? "n/a" : String(shader.iris.max_shadow_render_distance)}`,
+    );
+    lines.push(`- mtime (UTC): ${shader.iris.mtime_utc ?? "n/a"}`);
+    const props = Object.entries(shader.iris.properties)
+      .map(([k, v]) => `${k}=${v}`)
+      .join(", ");
+    lines.push(`- Properties: ${props.length === 0 ? "none" : props}`);
+  }
+  lines.push("");
+  lines.push(`### Shaderpacks (\`${shader.shaderpacks.directory}/\`)`);
+  lines.push("");
+  if (!shader.shaderpacks.exists) {
+    lines.push("- Directory not found.");
+  } else {
+    if (shader.shaderpacks.entries.length === 0) {
+      lines.push("- No entries.");
+    } else {
+      for (const entry of shader.shaderpacks.entries) {
+        lines.push(`- \`${entry.name}\`: ${entry.bytes} bytes (${entry.kind})`);
+      }
+    }
+    for (const err of shader.shaderpacks.errors) lines.push(`- directory error: ${esc(err)}`);
+    lines.push("");
+    if (shader.shaderpacks.packs.length === 0) {
+      lines.push("- No shaderpack archives or directories to parse.");
+      lines.push("");
+    }
+    for (const pack of shader.shaderpacks.packs) {
+      lines.push(`- **\`${pack.name}\`** (${pack.kind}, ${pack.bytes} bytes)`);
+      if (pack.sidecar_options !== null) {
+        const sidecar = Object.entries(pack.sidecar_options)
+          .map(([k, v]) => `${k}=${v}`)
+          .join(", ");
+        lines.push(`  - sidecar options (\`${pack.name}.txt\`): ${sidecar.length === 0 ? "empty" : sidecar}`);
+      } else {
+        lines.push("  - sidecar options: none");
+      }
+      lines.push(
+        `  - shaders root: ${pack.shaders_root === null ? "n/a" : `\`${pack.shaders_root}\``}; shaders.properties: ${pack.shaders_properties === null ? "n/a" : `\`${pack.shaders_properties}\``}`,
+      );
+      const profileNames = Object.keys(pack.profiles);
+      lines.push(`  - profiles (${profileNames.length}): ${profileNames.length === 0 ? "none" : profileNames.join(", ")}`);
+      const shadowEntries = Object.entries(pack.shadow_keys).map(([k, v]) => `${k}=${v}`);
+      lines.push(`  - shadow keys (${shadowEntries.length}): ${shadowEntries.length === 0 ? "none" : shadowEntries.join("; ")}`);
+      if (pack.settings_files.length === 0) {
+        lines.push("  - define files: none");
+      } else {
+        for (const file of pack.settings_files) {
+          const defineText = file.defines
+            .map((d) => {
+              if (d.distinct_values.length > 1) return `${d.name}=[${d.distinct_values.join("|")}]`;
+              return d.value === null ? d.name : `${d.name}=${d.value}`;
+            })
+            .join(", ");
+          lines.push(
+            `  - defines from \`${file.entry}\` (${file.defines.length}): ${defineText.length === 0 ? "none" : defineText}`,
+          );
+        }
+      }
+      for (const err of pack.errors) lines.push(`  - error: ${err}`);
+    }
+  }
+  lines.push("");
+  lines.push(`### Render options (\`${shader.options.path}\`)`);
+  lines.push("");
+  if (!shader.options.exists) {
+    lines.push("- File not found.");
+  } else {
+    const optEntries = Object.entries(shader.options.values).map(([k, v]) => `${k}=${v}`);
+    lines.push(`- ${optEntries.length === 0 ? "none of the requested keys found" : optEntries.join(", ")}`);
+    if (shader.iris.max_shadow_render_distance !== null) {
+      const renderDistance = shader.options.values["renderDistance"];
+      lines.push(
+        `- maxShadowRenderDistance=${shader.iris.max_shadow_render_distance} (iris.properties) vs renderDistance=${renderDistance ?? "n/a"} (options.txt)`,
+      );
+    }
+  }
+  lines.push("");
+  lines.push(`### GL error analysis (\`${shader.gl_errors.source}\`)`);
+  lines.push("");
+  if (!shader.gl_errors.exists) {
+    lines.push("- Source not found.");
+  } else {
+    lines.push(`- GL_INVALID_OPERATION lines: ${shader.gl_errors.total}`);
+    const byId = Object.entries(shader.gl_errors.by_id)
+      .map(([k, v]) => `id=${k}: ${v}`)
+      .join(", ");
+    lines.push(`- By debug-message id: ${byId.length === 0 ? "none" : byId}`);
+    for (const [message, count] of Object.entries(shader.gl_errors.by_message)) {
+      lines.push(`  - \`${esc(message)}\`: ${count}`);
+    }
+    lines.push(
+      `- First: ${shader.gl_errors.first_timestamp ?? "n/a"}; last: ${shader.gl_errors.last_timestamp ?? "n/a"}; span: ${shader.gl_errors.span_seconds === null ? "n/a" : `${shader.gl_errors.span_seconds}s`}`,
+    );
+    lines.push(
+      `- Per second: peak ${shader.gl_errors.peak_per_second}; mean over seconds with errors ${shader.gl_errors.mean_per_second_active === null ? "n/a" : String(shader.gl_errors.mean_per_second_active)}; seconds with errors ${shader.gl_errors.seconds_with_errors}`,
+    );
+    const state = shader.gl_errors.errors_by_shader_state;
+    lines.push(`- Errors by shader state: disabled=${state.disabled}, enabled=${state.enabled}, unknown=${state.unknown}`);
+    lines.push(`- Any errors with shaders disabled: **${shader.any_errors_with_shaders_disabled ? "YES" : "NO"}**`);
+    lines.push("");
+    lines.push("| # | State | Pack | Start | End | Duration (s) | GL errors | Errors/s |");
+    lines.push("|---:|---|---|---|---|---:|---:|---:|");
+    for (const segment of shader.segments) {
+      lines.push(
+        `| ${segment.index} | ${segment.state} | ${esc(segment.pack ?? "-")} | ${esc(segment.start_timestamp ?? "n/a")} | ${esc(segment.end_timestamp ?? "n/a")} | ${segment.duration_seconds === null ? "n/a" : String(segment.duration_seconds)} | ${segment.gl_errors} | ${segment.rate_per_second === null ? "n/a" : String(segment.rate_per_second)} |`,
+      );
+    }
+    lines.push("");
+  }
+  const ctx = shader.first_error_context;
+  if (ctx === null) {
+    lines.push("- First GL error context: not available.");
+  } else {
+    lines.push(
+      `- First GL error in \`${ctx.source}\` at line ${ctx.line} (${ctx.timestamp ?? "no timestamp"}); ${ctx.preceding_lines.length} preceding line(s):`,
+    );
+    lines.push("");
+    lines.push("```text");
+    for (const l of ctx.preceding_lines) lines.push(l);
+    lines.push("```");
+  }
+  lines.push("");
+  lines.push(`### Non-quad face model warnings`);
+  lines.push("");
+  const nq = shader.non_quad_face;
+  if (nq.total === 0) {
+    lines.push("- No `Non-quad face` lines in the log.");
+  } else {
+    lines.push(
+      `- Total: ${nq.total}; first: ${nq.first_timestamp ?? "n/a"} (line ${nq.first_line ?? "n/a"}); peak per second: ${nq.peak_per_second}`,
+    );
+    if (nq.first_spike === null) {
+      lines.push(`- No spike >= ${nq.spike_threshold_per_second}/s.`);
+    } else {
+      lines.push(
+        `- First spike (>= ${nq.spike_threshold_per_second}/s): ${nq.first_spike.second ?? "n/a"} with ${nq.first_spike.count} line(s); first line ${nq.first_spike.first_line}; ${nq.first_spike.preceding_lines.length} preceding line(s):`,
+      );
+      lines.push("");
+      lines.push("```text");
+      for (const l of nq.first_spike.preceding_lines) lines.push(l);
+      lines.push("```");
+    }
+  }
+  lines.push("");
+  lines.push(`### Mod render-hook inventory (static class-file byte scan)`);
+  lines.push("");
+  const hooks = shader.render_hooks;
+  lines.push(
+    `- mods/ exists: ${String(hooks.mods_dir_exists)}; jars scanned: ${hooks.jars_scanned}; jars with any hit: ${hooks.jars_with_hits}; tokens: ${hooks.tokens.map((t) => `\`${t}\``).join(", ")}`,
+  );
+  if (hooks.jars.length === 0) {
+    lines.push("- No jar class files contain any scanned token.");
+  } else {
+    for (const jar of hooks.jars) {
+      const hits = Object.entries(jar.hits)
+        .map(([k, v]) => `${k}=${v}`)
+        .join(", ");
+      lines.push(
+        `- \`${jar.jar}\`${jar.disabled ? " (disabled)" : ""}: classes scanned=${jar.classes_scanned}; hits: ${hits}${jar.blit_classes.length === 0 ? "" : `; blit classes: ${jar.blit_classes.map((c) => `\`${c}\``).join(", ")}`}`,
+      );
+    }
+  }
+  lines.push("");
+  lines.push(`#### glBlitFramebuffer calls (javap -p -c)`);
+  lines.push("");
+  if (hooks.gl_blit_calls.length === 0) {
+    lines.push("No glBlitFramebuffer / glBlitNamedFramebuffer calls found in the disassembled classes.");
+  } else {
+    for (const call of hooks.gl_blit_calls) {
+      lines.push(
+        `- \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset}: \`${call.call}\` — mask=${call.mask_constant === null ? "n/a" : `${call.mask_name ?? "?"} (${call.mask_constant})`}; filter=${call.filter_constant === null ? "n/a" : `${call.filter_name ?? "?"} (${call.filter_constant})`}; depth bit=${String(call.uses_depth_bit)}`,
+      );
+      if (call.preceding_instructions.length > 0) {
+        lines.push(`  - preceding instructions: ${call.preceding_instructions.map((i) => `\`${esc(i)}\``).join(" | ")}`);
+      }
+    }
+  }
+  lines.push("");
+  lines.push(`- Depth-mask candidates (mask includes GL_DEPTH_BUFFER_BIT): ${hooks.depth_blit_candidates.length}`);
+  for (const call of hooks.depth_blit_candidates) {
+    lines.push(
+      `  - \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset} mask=${call.mask_name ?? "?"} (${call.mask_constant ?? "?"})`,
+    );
+  }
+  for (const err of hooks.javap_errors) lines.push(`- javap error: ${err}`);
+  for (const err of hooks.scan_errors) lines.push(`- scan error: ${err}`);
+  lines.push("");
+  lines.push(`### TurboFPS (\`${shader.turbofps.path}\`)`);
+  lines.push("");
+  if (!shader.turbofps.exists) {
+    lines.push("- File not found.");
+  } else if (shader.turbofps.parse_error !== null) {
+    lines.push(`- Parse error: ${shader.turbofps.parse_error}`);
+  } else {
+    const fields = Object.entries(shader.turbofps.fields)
+      .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+      .join(", ");
+    lines.push(`- Fields: ${fields.length === 0 ? "none" : fields}`);
+    const flags = Object.entries(shader.turbofps.flags)
+      .map(([k, v]) => `${k}=${JSON.stringify(v)}`)
+      .join(", ");
+    lines.push(`- Flags: ${flags.length === 0 ? "none" : flags}`);
+  }
+  lines.push("");
+  lines.push(`### Shader pipeline notes`);
+  lines.push("");
+  if (shader.notes.length === 0) lines.push("- None.");
+  for (const note of shader.notes) lines.push(`- ${note}`);
+  lines.push("");
+
   return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }

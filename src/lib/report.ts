@@ -3,6 +3,7 @@ import type { MixinInspectorSummary } from "../2_mixin_inspector.ts";
 import type { ThreadForensicsSummary } from "../3_thread_forensics.ts";
 import type { SparkAuditorSummary } from "../4_spark_auditor.ts";
 import type { ForensicsReport } from "../5_forensics_auditor.ts";
+import type { ShaderReport } from "../6_shader_auditor.ts";
 
 export interface AuditReport {
   schema_version: string;
@@ -23,4 +24,5 @@ export interface AuditReport {
   thread_forensics: ThreadForensicsSummary;
   spark_auditor: SparkAuditorSummary;
   forensics: ForensicsReport;
+  shader_pipeline: ShaderReport;
 }

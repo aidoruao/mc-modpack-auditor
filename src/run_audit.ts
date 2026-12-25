@@ -11,14 +11,15 @@ import { auditMixins } from "./2_mixin_inspector.ts";
 import { auditThreadForensics } from "./3_thread_forensics.ts";
 import { auditSpark } from "./4_spark_auditor.ts";
 import { auditForensics } from "./5_forensics_auditor.ts";
+import { auditShaders } from "./6_shader_auditor.ts";
 import { renderReportMarkdown } from "./lib/markdown.ts";
 import type { AuditReport } from "./lib/report.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.1.0";
-const SCHEMA_VERSION = "1.1.0";
+const TOOL_VERSION = "1.2.0";
+const SCHEMA_VERSION = "1.2.0";
 
 interface CliOptions {
   instance: string | null;
@@ -152,6 +153,9 @@ async function main(): Promise<number> {
   });
   const sparkSummary = auditSpark(instanceDir, rules, { profilePaths: options.profilePaths });
   const forensicsSummary = auditForensics(instanceDir, { includeArchived: options.includeArchived });
+  const shaderSummary = await auditShaders(instanceDir, {
+    latest_log_text: logs.latest_log.exists ? logs.latest_log.text : null,
+  });
 
   const criticalFindings: string[] = [];
   const warnings: string[] = [];
@@ -193,6 +197,27 @@ async function main(): Promise<number> {
   if (forensicsSummary.starter_kits.total_unresolved > 0) {
     warnings.push(`Forensics: ${forensicsSummary.starter_kits.total_unresolved} starter-kit item id(s) not found in the dumped item registry`);
   }
+  if (shaderSummary.gl_errors.total > 0) {
+    const disabledErrors = shaderSummary.gl_errors.errors_by_shader_state.disabled;
+    const enabledErrors = shaderSummary.gl_errors.errors_by_shader_state.enabled;
+    const unknownErrors = shaderSummary.gl_errors.errors_by_shader_state.unknown;
+    if (shaderSummary.any_errors_with_shaders_disabled) {
+      warnings.push(
+        `Shader pipeline: ${shaderSummary.gl_errors.total} GL_INVALID_OPERATION error(s) in logs/latest.log; ${disabledErrors} occurred in segments where shaders were disabled, ${enabledErrors} with a shaderpack active${unknownErrors > 0 ? `, ${unknownErrors} before the first Iris state line` : ""}`,
+      );
+    } else {
+      warnings.push(`Shader pipeline: ${shaderSummary.gl_errors.total} GL_INVALID_OPERATION error(s) in logs/latest.log`);
+    }
+  }
+  if (shaderSummary.render_hooks.depth_blit_candidates.length > 0) {
+    const candidates = shaderSummary.render_hooks.depth_blit_candidates
+      .slice(0, 5)
+      .map((call) => `${call.jar}:${call.class}#${call.method}`)
+      .join(", ");
+    warnings.push(
+      `Shader pipeline: ${shaderSummary.render_hooks.depth_blit_candidates.length} glBlitFramebuffer call(s) with a GL_DEPTH_BUFFER_BIT mask found statically (candidates: ${candidates})`,
+    );
+  }
 
   const report: AuditReport = {
     schema_version: SCHEMA_VERSION,
@@ -204,6 +229,7 @@ async function main(): Promise<number> {
     thread_forensics: threadSummary,
     spark_auditor: sparkSummary,
     forensics: forensicsSummary,
+    shader_pipeline: shaderSummary,
   };
 
   const jsonText = canonicalJson(report);
