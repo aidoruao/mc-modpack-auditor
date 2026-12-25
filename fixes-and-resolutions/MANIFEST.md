@@ -187,8 +187,21 @@ fixtures (backup SHA-256, restored file SHA-256, removed jar SHA-256 all checked
 against the unmodified run-5 report (0 GL errors → compat fix refused); `run_audit.ts` has no import from
 this directory.
 
-Gaps (not executable in this environment): running the game with `gl-forensics-1.0.0.jar` (no live GL
-trace yet — the companion mod compiles but has never loaded in Minecraft), and running the game with
-`depth-stencil-compat-1.0.0.jar` (the fix's runtime effect and its one-time buffer reallocation are
-unverified live). After the next launch: check `logs/latest.log` for `[GL_FORENSICS]` records and for
-`depth-stencil-compat: dest fbo=` lines; re-run the auditor and compare `gl_errors.total`.
+Live verification (2026-12-25):
+- `gl-forensics-1.0.0.jar` loaded and produced the first trace: id=1282 caller `kubejs`
+  `HighlightRenderer$ShaderChain#clearDepth(107)`; ring: `anthology PortalStencilTarget.prepareMainTarget`
+  `enable_stencil` on fbo 13 (6402 → 36013), `kubejs` `copy_depth_from` fbo 8 (stencil=false, 6402) ← fbo 13
+  (stencil=true, 36013). The static hypothesis is now a captured first-cause chain.
+- `depth-stencil-compat-1.0.0.jar` loaded, logged `depth-stencil-compat: dest fbo=8 … enabling stencil on
+  dest before blit` once, and the follow-up session had 0 `GL_INVALID_OPERATION` lines (pre-fix 6,669) with
+  anthology, kubejs, turbofps and iris all enabled. The one-time `enableStencil()` reallocation caused no
+  visible error in the logs.
+- Negative result: `maxShadowRenderDistance` 15 → 9 did not change shader-on FPS (median 34.1 vs 34.25).
+  The budget step is harmless (numeric key, reversible via `--revert`) but is not the FPS lever at this
+  render distance; the `after_level` gap (13.8 ms) is the largest stage cost.
+- Note: a separate mod update (pandalib 1.0.0) broke launch with a `JAVA_25` mixin compatibility level and
+  a missing `ConfigRegistry` for fallingtrees 0.14.0; this is unrelated to the fix layer (pandalib reverted
+  to 0.6.2, fallingtrees re-enabled).
+
+Remaining gaps: none of the planned verification steps. Open question (not in scope): what drives the
+shader-on frame cost (after_level gap) — a future sensor/resolver would need its own trace.
