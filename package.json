@@ -13,7 +13,9 @@
     "setup": "bash setup.sh",
     "typecheck": "tsc --noEmit",
     "resolutions": "node fixes-and-resolutions/apply_resolutions.ts",
-    "test": "node --test \"tests/*.test.ts\""
+    "test": "node --test \"tests/*.test.ts\"",
+    "resolve": "node fixes-and-resolutions/apply_resolutions.ts",
+    "discover": "node src/run_audit.ts --discover"
   },
   "engines": {
     "node": ">=22.18"

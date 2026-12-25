@@ -9,14 +9,22 @@
       "jar_source": "patches/depth-blit-stencil-compat/build/depth-stencil-compat-1.0.0.jar",
       "jar_target_name": "depth-stencil-compat-1.0.0.jar",
       "jar_sha256": "e0958c28142a5323acfa89b32b7d808895242b4781d0a1d940999d70f42af983",
-      "patch_dir": "patches/depth-blit-stencil-compat"
+      "patch_dir": "patches/depth-blit-stencil-compat",
+      "tier": "level_3_bytecode_bridge"
     },
     {
       "id": "shader-budget-tuning",
       "kind": "config-tuning",
       "title": "Budget-only shader tuning: maxShadowRenderDistance",
       "description": "Reads RENDER_FORENSICS v3 data from logs/latest.log and config/iris.properties, config/turbofps.json and the MakeUp sidecar; classifies every touched key as premise/budget/presentation; proposes a numeric-only change to config/iris.properties maxShadowRenderDistance (budget) derived from options.txt renderDistance. SHADOW_CASTING and all shader features stay enabled.",
-      "module": "tuning/shader-budget-tuning.ts"
+      "module": "tuning/shader-budget-tuning.ts",
+      "tier": "level_1_budget_step"
     }
+  ],
+  "tiers": [
+    "level_1_budget_step",
+    "level_2_config_align",
+    "level_3_bytecode_bridge",
+    "level_4_owner_escalation"
   ]
 }

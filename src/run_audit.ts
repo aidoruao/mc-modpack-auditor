@@ -6,6 +6,7 @@ import { canonicalJson, dirExists, readTextFileOrNull } from "./lib/util.ts";
 import { parseRulesJson } from "./lib/rules.ts";
 import type { KnownPatterns } from "./lib/rules.ts";
 import { loadInstanceLogs } from "./lib/instance.ts";
+import { discoverInstances, renderDiscoveryMarkdown } from "./lib/launchers.ts";
 import { auditLogSanitizer } from "./1_log_sanitizer.ts";
 import { auditMixins } from "./2_mixin_inspector.ts";
 import { auditThreadForensics } from "./3_thread_forensics.ts";
@@ -29,6 +30,8 @@ interface CliOptions {
   outDir: string;
   profilePaths: string[];
   includeArchived: boolean;
+  discover: boolean;
+  launcherRoots: string[];
   help: boolean;
   error: string | null;
 }
@@ -44,6 +47,8 @@ function usage(): string {
     "  --out <dir>        Directory for audit-report.md / audit-report.json (default: ./reports)",
     "  --profile <file>   Additional spark profiler JSON export to scan (repeatable)",
     "  --include-archived Also scan logs/*.log.gz for KubeJS [FORENSICS] records (Stage 5) and [GL_FORENSICS] records (Stage 7)",
+    "  --discover         List Minecraft instances found in the known launcher locations (CurseForge, Prism, MultiMC, PolyMC, Modrinth, GDLauncher, ATLauncher, Technic, .minecraft) and exit",
+    "  --launcher-root <dir>  Extra directory to scan with --discover (repeatable)",
     "  --help             Show this help",
   ].join("\n");
 }
@@ -56,6 +61,8 @@ function parseArgs(argv: string[]): CliOptions {
     outDir: "",
     profilePaths: [],
     includeArchived: false,
+    discover: false,
+    launcherRoots: [],
     help: false,
     error: null,
   };
@@ -70,6 +77,16 @@ function parseArgs(argv: string[]): CliOptions {
       options.json = true;
     } else if (arg === "--include-archived") {
       options.includeArchived = true;
+    } else if (arg === "--discover") {
+      options.discover = true;
+    } else if (arg === "--launcher-root") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--launcher-root requires a directory argument";
+        break;
+      }
+      options.launcherRoots.push(value);
+      i += 1;
     } else if (arg === "--instance") {
       const value = argv[i + 1];
       if (value === undefined) {
@@ -117,8 +134,13 @@ async function main(): Promise<number> {
     process.stderr.write(`Error: ${options.error}\n\n${usage()}\n`);
     return 2;
   }
+  if (options.discover) {
+    const instances = discoverInstances(options.launcherRoots.map((r) => path.resolve(r)));
+    process.stdout.write(options.json ? `${canonicalJson(instances)}` : renderDiscoveryMarkdown(instances));
+    return 0;
+  }
   if (options.instance === null) {
-    process.stderr.write(`Error: --instance is required\n\n${usage()}\n`);
+    process.stderr.write(`Error: --instance is required (or use --discover)\n\n${usage()}\n`);
     return 2;
   }
 

@@ -42,6 +42,14 @@ Coupling information-gathering with mutation produces exactly the failures those
 3. **Unreproducible state.** Without `.bak` + SHA-256 + `--dry-run/--apply/--revert`, a change cannot be
    audited or undone. Every action here has an explicit lifecycle and a recorded hash.
 
+## Definitions & Architectural Scope
+
+**Information Stage (unbounded read-only sensors).** `src/1_*.ts` … `src/7_*.ts` plus `companion-mod/gl-forensics/` and `kubejs/client_scripts/render_forensics.js` emit canonical evidence into `audit-report.json`. Sensors are open-ended and strictly read-only.
+
+**Resolution Stage (emergent, precondition-gated resolvers).** This directory. Each resolver attaches to a verified `audit-report.json` signature and applies the lowest-invasive tier: **Level 1 Budget Step** (numeric config budget), **Level 2 Config Align** (non-numeric alignment), **Level 3 Bytecode Bridge** (runtime Mixin jar), **Level 4 Owner Escalation** (report only). `registry.json` carries the `tier` of each fix: `shader-budget-tuning` = level 1, `depth-blit-stencil-compat` = level 3.
+
+**Non-goals.** Not an in-game GUI/HUD mod and not a keybind multiplexer (Controlling / KeyBindJS cover that). Duplicate keybinds or overlapping controls, if ever detected by a sensor, are resolved by deterministic `options.txt`/config remapping or escalated to Level 4 — never by injecting UI widgets.
+
 ## Layout
 
 ```

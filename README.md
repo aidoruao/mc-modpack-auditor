@@ -42,6 +42,16 @@ Seven stages, one report:
 
 `src/run_audit.ts` orchestrates the stages and writes a human-readable Markdown report plus a canonical JSON report. The auditor is read-only and never imports from `fixes-and-resolutions/`.
 
+## Definitions & Architectural Scope
+
+**Information Stage (unbounded read-only sensors).** Static analyzers (`src/1_*.ts` … `src/7_*.ts`) and runtime telemetry probes (`companion-mod/gl-forensics/`, `kubejs/client_scripts/render_forensics.js`) that emit canonical, deterministic evidence into `audit-report.json`. New sensors can be added indefinitely for any modded-Minecraft domain (crashes, FPS/TPS, Mixin bytecode collisions, OpenGL FBO state, network packet spam, input/keybind conflicts) because they are strictly read-only and never mutate the instance.
+
+**Resolution Stage (emergent, precondition-gated resolvers).** Modular, reversible remediation handlers in `fixes-and-resolutions/`, triggered only by signatures verified in `audit-report.json`. A resolver always emerges downstream from a specific information sensor — never from guesswork — and applies the lowest-invasive tier: **Level 1 Budget Step** → **Level 2 Config Align** → **Level 3 Bytecode Bridge** → **Level 4 Owner Escalation**. Every action is `.bak` + SHA-256 backed, dry-run first, and revertable.
+
+**Non-goals (scope boundary).** `mc-modpack-auditor` is an engine-level forensic and remediation suite (crashes, FPS, TPS, Mixin/GL compatibility). It is **not** an in-game GUI/HUD overhaul or a keybind-multiplexer mod (existing mods such as Controlling or KeyBindJS already provide in-game screens and Shift/Ctrl/Alt routing). If a sensor ever detects duplicate keybindings or overlapping controls, the Resolution Stage handles it by deterministic `options.txt`/config keybind remapping or Level 4 escalation — never by injecting unsolicited in-game UI widgets.
+
+**Instance discovery (launcher-agnostic).** `node src/run_audit.ts --discover` scans the known roots of CurseForge, Prism Launcher, MultiMC, PolyMC, Modrinth App, GDLauncher, ATLauncher, Technic and plain `.minecraft` (Windows via `/mnt/c/Users/<user>/AppData/...`, native Linux and macOS paths; `--launcher-root <dir>` adds a custom root) and prints the instances it finds with the directory to pass to `--instance`. Every launcher keeps instances in the same shape (`mods/`, `config/`, `logs/`, `shaderpacks/`), so no launcher-specific code is needed after discovery.
+
 ## Requirements
 
 - Node.js **>= 22.18** (runs TypeScript directly via native type stripping; no build step) — or Bun
@@ -62,6 +72,7 @@ npm run typecheck    # tsc --noEmit
 ## Usage
 
 ```bash
+node src/run_audit.ts --discover                                   # find instances on this machine (all launchers)
 node src/run_audit.ts --instance "/path/to/minecraft/instance"
 node src/run_audit.ts --instance "/path/to/minecraft/instance" --json
 node src/run_audit.ts --instance "/path/to/minecraft/instance" --live-dump
@@ -80,6 +91,8 @@ Options:
 | `--out <dir>` | Output directory for `audit-report.md` and `audit-report.json` (default `./reports`) |
 | `--profile <file>` | Extra spark profiler JSON export to scan (repeatable) |
 | `--include-archived` | Also scan `logs/*.log.gz` for KubeJS `[FORENSICS]` records (Stage 5) and `[GL_FORENSICS]` records (Stage 7) |
+| `--discover` | List Minecraft instances in the known launcher locations (CurseForge, Prism, MultiMC, PolyMC, Modrinth, GDLauncher, ATLauncher, Technic, `.minecraft`) and exit; pass any listed `game_dir` to `--instance` |
+| `--launcher-root <dir>` | Extra directory to scan with `--discover` (repeatable) |
 
 Every run writes both `<out>/audit-report.md` and `<out>/audit-report.json`; stdout gets Markdown (or JSON with `--json`). Exit code is `0` when the audit completes (findings are reported, not treated as command failure), `2` for usage errors, `1` for I/O or invalid-rules errors.
 
@@ -192,6 +205,7 @@ mc-modpack-auditor/
         ├── logline.ts             log line / timestamp parser
         ├── markdown.ts            Markdown report renderer
         ├── report.ts              report type
+        ├── launchers.ts           launcher-agnostic instance discovery (--discover)
         ├── rules.ts               rules schema + validation
         ├── util.ts                command runner, canonical JSON, utils
         └── zip.ts                 dependency-free ZIP reader (methods 0/8, ZIP64 CD)
@@ -203,7 +217,7 @@ fixes-and-resolutions/             mutation layer: registry.json, MANIFEST.md, a
 
 ## Verification performed
 
-- `tsc --noEmit` exits 0 (strict, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`); `npm test` runs 11 fixture tests (`tests/gl_trace.test.ts`, `tests/resolutions.test.ts`) — Stage 7 parser/grouping, dry-run leaves files untouched, apply→revert restores bytes, same-second applies keep distinct backups, revert refuses a tampered file, a mid-run failure leaves earlier actions recorded and revertable, nothing-applicable `--apply` exits 3, stale report refuses the tuning fix.
+- `tsc --noEmit` exits 0 (strict, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`); `npm test` runs 12 fixture tests (`tests/gl_trace.test.ts`, `tests/resolutions.test.ts`, `tests/launchers.test.ts`) — Stage 7 parser/grouping, dry-run leaves files untouched, apply→revert restores bytes, same-second applies keep distinct backups, revert refuses a tampered file, a mid-run failure leaves earlier actions recorded and revertable, nothing-applicable `--apply` exits 3, stale report refuses the tuning fix.
 - Run against a frozen snapshot of a crashing instance reproduces: `MixinTransformerError` root cause (outer `MixinTransformerError`, inner `InjectionError`, failing `celestech.mixins.json:LevelRendererMixin` handler `celestech$lunaConDetalle(F)F`, preceding `@ModifyConstant conflict` with `customskyboxes.client.mixins.json:WorldRendererSkyMixin`, trigger mod `nuit`), the static `ModifyConstant floatValue=20` collision at `net.minecraft.client.renderer.LevelRenderer#renderSky` (priority 1000, effective require 1 vs 0, severity `critical`), and the JVM `zgc_generational` check.
 - Run against the live instance is read-only and exits 0; the same collision appears under `disabled_potential` when the conflicting jar is present but disabled, and `gl_invalid_operation` spam statistics are reported from `logs/latest.log`.
 - Two runs on the same frozen snapshot produce byte-identical `audit-report.json` and `audit-report.md` (compare SHA-256).
