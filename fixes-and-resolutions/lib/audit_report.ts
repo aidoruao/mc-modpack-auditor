@@ -25,6 +25,32 @@ export interface FixAuditReport {
   depth_blit_candidates: Array<{ jar: string; class: string; method: string; kind: string }>;
   render_forensics_records: number;
   options_render_distance: number | null;
+  spark_profile: {
+    files: number;
+    server: {
+      thread_total_ms: number | null;
+      tick_server_ms: number | null;
+      tick_server_ms_per_tick: number | null;
+      entity_tick_ms: number | null;
+      entity_tick_share_of_tick_server_pct: number | null;
+      spore_subtree_self_ms: number | null;
+      spore_pathfinding_self_ms: number | null;
+      spore_pathfinding_share_of_entity_tick_pct: number | null;
+    };
+    render: {
+      thread_total_ms: number | null;
+      gpu_sync_wait_ms: number | null;
+      compute_face_normal_ms: number | null;
+      buffer_add_vertex_ms: number | null;
+      entity_shader_self_ms: number | null;
+      entity_shader_share_pct: number | null;
+    };
+  };
+  turbofps: {
+    exists: boolean;
+    shadow_entity_distance: number | null;
+    shadow_block_entity_distance: number | null;
+  };
 }
 
 function rec(value: unknown): Record<string, unknown> {
@@ -134,6 +160,13 @@ export function loadFixAuditReport(reportPath: string): FixAuditReport {
   const rdRaw = optionsRaw["renderDistance"];
   if (typeof rdRaw === "string" && Number.isFinite(Number(rdRaw))) optionsRenderDistance = Number(rdRaw);
 
+  const turboRaw = rec(sp.turbofps);
+  const turboFields = rec(turboRaw.fields);
+  const sparkRaw = rec(rec(root.spark_auditor).spark_profile_summary);
+  const sparkServerRaw = rec(rec(rec(sparkRaw.metrics).server));
+  const sparkRenderRaw = rec(rec(rec(sparkRaw.metrics).render));
+  const sparkFiles = arr(sparkRaw.files).length;
+
   return {
     schema_version: schema,
     instance_path: instancePath,
@@ -143,5 +176,31 @@ export function loadFixAuditReport(reportPath: string): FixAuditReport {
     depth_blit_candidates: candidates,
     render_forensics_records: num(sp.render_forensics_records) ?? 0,
     options_render_distance: optionsRenderDistance,
+    spark_profile: {
+      files: sparkFiles,
+      server: {
+        thread_total_ms: num(sparkServerRaw["thread_total_ms"]),
+        tick_server_ms: num(sparkServerRaw["tick_server_ms"]),
+        tick_server_ms_per_tick: num(sparkServerRaw["tick_server_ms_per_tick"]),
+        entity_tick_ms: num(sparkServerRaw["entity_tick_ms"]),
+        entity_tick_share_of_tick_server_pct: num(sparkServerRaw["entity_tick_share_of_tick_server_pct"]),
+        spore_subtree_self_ms: num(sparkServerRaw["spore_subtree_self_ms"]),
+        spore_pathfinding_self_ms: num(sparkServerRaw["spore_pathfinding_self_ms"]),
+        spore_pathfinding_share_of_entity_tick_pct: num(sparkServerRaw["spore_pathfinding_share_of_entity_tick_pct"]),
+      },
+      render: {
+        thread_total_ms: num(sparkRenderRaw["thread_total_ms"]),
+        gpu_sync_wait_ms: num(sparkRenderRaw["gpu_sync_wait_ms"]),
+        compute_face_normal_ms: num(sparkRenderRaw["compute_face_normal_ms"]),
+        buffer_add_vertex_ms: num(sparkRenderRaw["buffer_add_vertex_ms"]),
+        entity_shader_self_ms: num(sparkRenderRaw["entity_shader_self_ms"]),
+        entity_shader_share_pct: num(sparkRenderRaw["entity_shader_share_pct"]),
+      },
+    },
+    turbofps: {
+      exists: bool(turboRaw.exists) ?? false,
+      shadow_entity_distance: num(turboFields["shadowEntityDistance"]),
+      shadow_block_entity_distance: num(turboFields["shadowBlockEntityDistance"]),
+    },
   };
 }

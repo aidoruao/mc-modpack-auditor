@@ -291,14 +291,21 @@ function findValue(entries: KeyValue[], key: string): string | null {
   return null;
 }
 
-function classifyTurbofps(text: string, classifications: BudgetClassification[]): void {
+/**
+ * Classify every key of config/turbofps.json as premise (boolean feature toggle), budget
+ * (numeric bound) or presentation (numeric that only changes how the image looks).
+ * Shared by shader-budget-tuning and entity-shader-budget so both resolvers report the
+ * same classification for the same file.
+ */
+export function classifyTurbofpsKeys(text: string): BudgetClassification[] {
+  const classifications: BudgetClassification[] = [];
   let parsed: unknown;
   try {
     parsed = JSON.parse(stripBom(text));
   } catch {
-    return;
+    return classifications;
   }
-  if (!isRecord(parsed)) return;
+  if (!isRecord(parsed)) return classifications;
   const presentationNumeric = new Set(["sharpness", "upscaleMode"]);
   for (const key of Object.keys(parsed).sort()) {
     const value = parsed[key];
@@ -325,6 +332,7 @@ function classifyTurbofps(text: string, classifications: BudgetClassification[])
       });
     }
   }
+  return classifications;
 }
 
 export function analyseShaderBudget(instanceDir: string, report?: FixAuditReport): ShaderBudgetAnalysis {
@@ -422,7 +430,7 @@ export function analyseShaderBudget(instanceDir: string, report?: FixAuditReport
   }
 
   const turbofpsText = readTextFileOrNull(path.join(instanceDir, "config", "turbofps.json"));
-  if (turbofpsText !== null) classifyTurbofps(turbofpsText, classifications);
+  if (turbofpsText !== null) classifications.push(...classifyTurbofpsKeys(turbofpsText));
 
   const packName = report?.iris.shader_pack ?? findValue(irisEntries, "shaderPack");
   if (packName !== null && packName.length > 0) {

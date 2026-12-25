@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "sporepaththrottle.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "PathNavigationReuseMixin",
+    "ExpPathFinderBudgetMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

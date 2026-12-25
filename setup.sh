@@ -254,6 +254,38 @@ ensure_jdk() {
   return 1
 }
 
+build_jars() {
+  local libs="${MC_LIBRARIES:-/mnt/c/Users/Aidor/curseforge/minecraft/Install/libraries}"
+  local scripts=(
+    "$ROOT/companion-mod/gl-forensics/build.sh"
+    "$ROOT/fixes-and-resolutions/patches/depth-blit-stencil-compat/build.sh"
+    "$ROOT/fixes-and-resolutions/patches/spore-path-throttle/build.sh"
+  )
+  if ! have javac || ! have jar; then
+    warn "javac/jar not found; skipping the companion-mod and patch jar builds"
+    return 0
+  fi
+  if [ ! -d "$libs" ]; then
+    say "Minecraft libraries not found at $libs; skipping jar builds (set MC_LIBRARIES=<libraries dir> to build)"
+    return 0
+  fi
+  if [ "$CHECK_ONLY" -eq 1 ]; then
+    say "would build: gl-forensics-1.0.0.jar, depth-stencil-compat-1.0.0.jar, spore-path-throttle-1.0.0.jar (javac --release 21 + jar --date=2026-01-01T00:00:00Z)"
+    return 0
+  fi
+  local s
+  for s in "${scripts[@]}"; do
+    say "building $(basename "$(dirname "$s")")/build.sh:"
+    if MC_LIBRARIES="$libs" bash "$s"; then
+      say "  ok"
+    else
+      warn "jar build failed: $s"
+      return 1
+    fi
+  done
+  return 0
+}
+
 ensure_dev() {
   if [ "$SKIP_DEV" -eq 1 ]; then
     say "skipping npm ci (--skip-dev)"
@@ -287,6 +319,9 @@ if ! ensure_unzip; then FAILED=1; fi
 say ""
 say "== JDK (javap) =="
 if ! ensure_jdk; then FAILED=1; fi
+say ""
+say "== Companion-mod and patch jars =="
+if ! build_jars; then FAILED=1; fi
 say ""
 say "== Dev dependencies (optional) =="
 if [ "$CHECK_ONLY" -eq 0 ]; then

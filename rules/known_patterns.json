@@ -108,6 +108,26 @@
         "id": "entity_retrieval",
         "label": "Repeated entity retrieval / AABB scans",
         "patterns": ["getEntities", "getEntitiesOfClass", "getNearestPlayer"]
+      },
+      {
+        "id": "render_compute_face_normal",
+        "label": "Iris NormalHelper.computeFaceNormal in the entity render path (per-quad face normal recompute)",
+        "patterns": ["NormalHelper#computeFaceNormal", "NormalHelper.computeFaceNormal"]
+      },
+      {
+        "id": "gpu_client_wait_sync",
+        "label": "GPU sync wait in the Render thread (GL32C.nglClientWaitSync — frame is GPU-bound)",
+        "patterns": ["GL32C#nglClientWaitSync", "GL32C.nglClientWaitSync"]
+      },
+      {
+        "id": "pathfinding_get_block_state",
+        "label": "PathfindingContext.getBlockState in the entity tick path (pathfinder block-state lookups)",
+        "patterns": ["PathfindingContext#getBlockState", "PathfindingContext.getBlockState"]
+      },
+      {
+        "id": "pathfinding_check_neighbour_blocks",
+        "label": "WalkNodeEvaluator.checkNeighbourBlocks in the entity tick path (pathfinder neighbour sweep)",
+        "patterns": ["WalkNodeEvaluator#checkNeighbourBlocks", "WalkNodeEvaluator.checkNeighbourBlocks"]
       }
     ]
   }

@@ -1,0 +1,33 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="sporepaththrottle"
+version="1.0.0"
+displayName="Spore Path Throttle"
+description='''Budget-only pathfinding throttle for Spore (com.Harbinger.Spore): (1) PathNavigation.createPath returns the current path when it is not done, was installed fewer than 10 navigation ticks ago and its target is within 2.0 blocks of the requested target (Spore mobs only); (2) ExpPathFinder maxVisitedNodes is clamped to 512 (the vanilla follow-range-32 budget). No aggro range, attack goal, spawn/despawn cap or pathfinder behaviour changes.'''
+
+[[dependencies.sporepaththrottle]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.0,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.sporepaththrottle]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1]"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.sporepaththrottle]]
+    modId="spore"
+    type="optional"
+    versionRange="[2.2.0,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[mixins]]
+config="sporepaththrottle.mixins.json"

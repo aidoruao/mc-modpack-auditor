@@ -2,11 +2,13 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { dirExists, isRecord, listDirSorted, readTextFileOrNull, sha256Hex } from "../src/lib/util.ts";
+import { dirExists, isRecord, listDirSorted, readTextFileOrNull, sha256Hex, stripBom } from "../src/lib/util.ts";
 import { loadFixAuditReport } from "./lib/audit_report.ts";
 import type { FixAuditReport } from "./lib/audit_report.ts";
 import { analyseShaderBudget } from "./tuning/shader-budget-tuning.ts";
 import type { ShaderBudgetAnalysis } from "./tuning/shader-budget-tuning.ts";
+import { analyseEntityShaderBudget, readTurbofpsDocument } from "./tuning/entity-shader-budget.ts";
+import type { EntityShaderBudgetAnalysis } from "./tuning/entity-shader-budget.ts";
 
 /**
  * fixes-and-resolutions CLI — the mutation layer, strictly separate from the read-only
@@ -66,7 +68,7 @@ interface FixPlan {
   applicable: boolean;
   actions: Action[];
   notes: string[];
-  analysis: ShaderBudgetAnalysis | null;
+  analysis: ShaderBudgetAnalysis | EntityShaderBudgetAnalysis | null;
 }
 
 interface AppliedEntry {
@@ -384,11 +386,229 @@ function planShaderBudget(instanceDir: string, report: FixAuditReport, fix: Regi
   };
 }
 
+interface JsonNumberLine {
+  index: number;
+  value: number;
+  old_line: string;
+  new_line: string;
+}
+
+/** Locate a `"key": <number>` line in a pretty-printed JSON document (single-line edit, formatting preserved). */
+function findJsonNumberLine(lines: string[], key: string, proposed: string): JsonNumberLine | null {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const lineRe = new RegExp(`^(\\s*)"${escaped}"(\\s*:\\s*)(-?\\d+(?:\\.\\d+)?)(\\s*,?\\s*)$`);
+  for (let i = 0; i < lines.length; i += 1) {
+    const oldLine = lines[i] ?? "";
+    const m = lineRe.exec(oldLine);
+    if (m === null) continue;
+    const value = Number(m[3]);
+    if (!Number.isFinite(value)) continue;
+    const newLine = oldLine.replace(
+      new RegExp(`(^\\s*"${escaped}"\\s*:\\s*)(-?\\d+(?:\\.\\d+)?)`),
+      (_all, prefix: string) => `${prefix}${proposed}`,
+    );
+    return { index: i, value, old_line: oldLine, new_line: newLine };
+  }
+  return null;
+}
+
+function planEntityShaderBudget(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
+  const analysis = analyseEntityShaderBudget(instanceDir, report);
+  const pre: Precondition[] = [];
+  const notes: string[] = [...analysis.notes];
+  const t = analysis.triggers;
+
+  pre.push({
+    name: "report: iris enableShaders=true",
+    ok: report.iris.enable_shaders === true,
+    detail: `enable_shaders=${String(report.iris.enable_shaders)}`,
+  });
+  pre.push({
+    name: "instance: config/turbofps.json exists and parses",
+    ok: analysis.live.turbofps_exists && analysis.live.turbofps_parse_error === null,
+    detail: analysis.live.turbofps_exists
+      ? analysis.live.turbofps_parse_error === null
+        ? "config/turbofps.json"
+        : `parse error: ${analysis.live.turbofps_parse_error}`
+      : "config/turbofps.json not found",
+  });
+  pre.push({
+    name: "report: turbofps shadowEntityDistance equals the live config (when the report carries it)",
+    ok:
+      report.turbofps.shadow_entity_distance === null ||
+      analysis.live.shadow_entity_distance === null ||
+      report.turbofps.shadow_entity_distance === analysis.live.shadow_entity_distance,
+    detail: `report=${report.turbofps.shadow_entity_distance ?? "n/a"} live=${analysis.live.shadow_entity_distance ?? "n/a"}`,
+  });
+  pre.push({
+    name: "trigger: shader-on median fps < 60 / median ms > 16.6 OR spark entity-shader self > 5% with shadowEntityDistance > 16",
+    ok: t.any,
+    detail:
+      `(a) ${String(t.render_forensics_below_floor)} [fps=${t.render_forensics_shader_on_median_fps ?? "n/a"}, ms=${t.render_forensics_shader_on_median_ms ?? "n/a"}]; ` +
+      `(b) ${String(t.spark_trigger)} [share=${t.spark_entity_shader_share_pct ?? "n/a"}%, shadowEntityDistance=${analysis.live.shadow_entity_distance ?? "n/a"}]`,
+  });
+  pre.push({
+    name: "tuning: at least one numeric-only budget proposal",
+    ok: analysis.proposals.length > 0,
+    detail:
+      analysis.proposals.length === 0
+        ? "none (current shadow distance already within the budget rule or missing data)"
+        : analysis.proposals.map((p) => `${p.key}: ${p.current} -> ${p.proposed}`).join("; "),
+  });
+
+  const turbofpsPath = path.join(instanceDir, "config", "turbofps.json");
+  const turboDoc = readTurbofpsDocument(instanceDir);
+  const edits: FileEdit[] = [];
+  if (turboDoc.text !== null) {
+    const rawLines = turboDoc.text.split(/\r?\n/);
+    for (const proposal of analysis.proposals) {
+      const found = findJsonNumberLine(rawLines, proposal.key, proposal.proposed);
+      if (found === null) continue;
+      if (String(found.value) !== proposal.current) continue;
+      edits.push({
+        key: proposal.key,
+        old_value: proposal.current,
+        new_value: proposal.proposed,
+        line_number: found.index + 1,
+        old_line: found.old_line,
+        new_line: found.new_line,
+      });
+    }
+  }
+  pre.push({
+    name: "instance: turbofps.json line found for every proposal",
+    ok: analysis.proposals.length > 0 && edits.length === analysis.proposals.length,
+    detail: turboDoc.text === null ? "config/turbofps.json not found" : `${edits.length}/${analysis.proposals.length} line(s) located`,
+  });
+
+  let simulationOk = false;
+  let simulationDetail = "no edits to simulate";
+  if (turboDoc.text !== null && edits.length > 0 && edits.length === analysis.proposals.length) {
+    try {
+      const candidate = applyEditsToText(turboDoc.text, edits);
+      const before: unknown = JSON.parse(stripBom(turboDoc.text));
+      const after: unknown = JSON.parse(candidate);
+      if (isRecord(before) && isRecord(after)) {
+        const changedKeys = new Set(edits.map((e) => e.key));
+        const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+        let ok = true;
+        const problems: string[] = [];
+        for (const key of [...keys].sort()) {
+          if (changedKeys.has(key)) {
+            const proposal = analysis.proposals.find((p) => p.key === key);
+            if (proposal !== undefined && String(after[key]) !== proposal.proposed) {
+              ok = false;
+              problems.push(`${key}=${String(after[key])} != ${proposal.proposed}`);
+            }
+          } else if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+            ok = false;
+            problems.push(`${key} changed`);
+          }
+        }
+        simulationOk = ok;
+        simulationDetail = ok
+          ? `candidate JSON parses; only ${[...changedKeys].sort().join(", ")} change`
+          : `candidate JSON changed unexpected keys: ${problems.join("; ")}`;
+      } else {
+        simulationDetail = "turbofps.json top-level JSON value is not an object";
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      simulationDetail = `simulated edit failed: ${message}`;
+    }
+  }
+  pre.push({
+    name: "instance: simulated edit parses and only changes the proposed numeric keys",
+    ok: simulationOk,
+    detail: simulationDetail,
+  });
+
+  const actions: Action[] = edits.length > 0 ? [{ type: "edit-lines", file: turbofpsPath, edits }] : [];
+  if (fix.description !== undefined) notes.push(fix.description);
+  return {
+    id: fix.id,
+    kind: fix.kind,
+    title: fix.title,
+    preconditions: pre,
+    applicable: pre.every((p) => p.ok),
+    actions,
+    notes,
+    analysis,
+  };
+}
+
+function planSporePathThrottle(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
+  const pre: Precondition[] = [];
+  const notes: string[] = [];
+
+  const modsDir = path.join(instanceDir, "mods");
+  const modEntries = dirExists(modsDir) ? listDirSorted(modsDir) : [];
+  const spore = modEntries.find((n) => /^spore[_-].*\.jar$/i.test(n));
+  const sporeDisabled = modEntries.find((n) => /^spore[_-].*\.jar\.disabled$/i.test(n));
+  pre.push({
+    name: "instance: spore jar enabled in mods/",
+    ok: spore !== undefined,
+    detail: spore ?? (sporeDisabled ? `${sporeDisabled} is disabled; re-enable spore first` : "no spore*.jar in mods/"),
+  });
+
+  const spark = report.spark_profile.server;
+  const shareOk = spark.spore_pathfinding_share_of_entity_tick_pct !== null && spark.spore_pathfinding_share_of_entity_tick_pct > 10;
+  const msOk = spark.spore_pathfinding_self_ms !== null && spark.spore_pathfinding_self_ms > 3000;
+  pre.push({
+    name: "report: spore pathfinding self-time > 10% of entity tick time or > 3000 ms in the profile",
+    ok: shareOk || msOk,
+    detail: `self=${spark.spore_pathfinding_self_ms ?? "n/a"} ms, share of entity tick=${spark.spore_pathfinding_share_of_entity_tick_pct ?? "n/a"}% (spark_profile files=${report.spark_profile.files})`,
+  });
+
+  let source: string | null = null;
+  let target = "";
+  let targetExisted = false;
+  let targetPre: string | null = null;
+  if (fix.jar_source !== undefined) {
+    source = path.join(HERE, fix.jar_source);
+    const exists = existsSync(source);
+    pre.push({ name: "fix: built patch jar present", ok: exists, detail: source });
+    if (exists) {
+      const actual = fileSha(source);
+      const matches = fix.jar_sha256 !== undefined && actual === fix.jar_sha256;
+      pre.push({
+        name: "fix: patch jar sha256 matches registry.json",
+        ok: matches,
+        detail: `sha256=${actual}${matches ? "" : ` registry=${fix.jar_sha256 ?? "(none)"}`}`,
+      });
+      const targetName = fix.jar_target_name ?? path.basename(source);
+      target = path.join(modsDir, targetName);
+      targetExisted = existsSync(target);
+      targetPre = targetExisted ? fileSha(target) : null;
+    }
+  } else {
+    pre.push({ name: "fix: registry jar_source", ok: false, detail: "registry entry has no jar_source" });
+  }
+
+  const actions: Action[] = [];
+  if (source !== null && target.length > 0) {
+    actions.push({ type: "copy-jar", source, target, target_existed: targetExisted, target_pre_sha256: targetPre });
+  }
+  if (fix.description !== undefined) notes.push(fix.description);
+  return {
+    id: fix.id,
+    kind: fix.kind,
+    title: fix.title,
+    preconditions: pre,
+    applicable: pre.every((p) => p.ok),
+    actions,
+    notes,
+    analysis: null,
+  };
+}
+
 function planAll(instanceDir: string, report: FixAuditReport, registry: Registry): FixPlan[] {
   const plans: FixPlan[] = [];
   for (const fix of registry.fixes) {
     if (fix.id === "depth-blit-stencil-compat") plans.push(planDepthCompat(instanceDir, report, fix));
     else if (fix.id === "shader-budget-tuning") plans.push(planShaderBudget(instanceDir, report, fix));
+    else if (fix.id === "entity-shader-budget") plans.push(planEntityShaderBudget(instanceDir, report, fix));
+    else if (fix.id === "spore-path-throttle") plans.push(planSporePathThrottle(instanceDir, report, fix));
     else {
       plans.push({
         id: fix.id,
@@ -443,11 +663,18 @@ function printPlan(plan: FixPlan, index: number, total: number): void {
     console.log(
       `    key classifications: ${a.classifications.length} key(s) — premise=${byClass.premise}, budget=${byClass.budget}, presentation=${byClass.presentation}; changed=${a.proposals.length}`,
     );
-    const on = a.render_timing.frames.shader_on;
-    const off = a.render_timing.frames.shader_off;
-    console.log(
-      `    render timing: shader-on median fps=${on?.median_fps ?? "n/a"} (windows=${on?.windows ?? 0}), shader-off median fps=${off?.median_fps ?? "n/a"} (windows=${off?.windows ?? 0}), script versions=[${a.render_timing.script_versions.join(",")}]`,
-    );
+    if ("render_timing" in a) {
+      const on = a.render_timing.frames.shader_on;
+      const off = a.render_timing.frames.shader_off;
+      console.log(
+        `    render timing: shader-on median fps=${on?.median_fps ?? "n/a"} (windows=${on?.windows ?? 0}), shader-off median fps=${off?.median_fps ?? "n/a"} (windows=${off?.windows ?? 0}), script versions=[${a.render_timing.script_versions.join(",")}]`,
+      );
+    } else {
+      const t = a.triggers;
+      console.log(
+        `    entity-shader-budget triggers: (a) shader-on median fps=${t.render_forensics_shader_on_median_fps ?? "n/a"}, median ms=${t.render_forensics_shader_on_median_ms ?? "n/a"} => ${String(t.render_forensics_below_floor)}; (b) spark entity-shader share=${t.spark_entity_shader_share_pct ?? "n/a"}%, shadowEntityDistance=${a.live.shadow_entity_distance ?? "n/a"} => ${String(t.spark_trigger)}`,
+      );
+    }
     for (const p of a.proposals) console.log(`    rationale: ${p.rationale}`);
   }
   for (const note of plan.notes) console.log(`    note: ${note}`);

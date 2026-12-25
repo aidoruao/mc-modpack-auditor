@@ -7,3 +7,5 @@ companion-mod/gl-forensics/build/classes/
 companion-mod/gl-forensics/build/sources.txt
 fixes-and-resolutions/patches/depth-blit-stencil-compat/build/classes/
 fixes-and-resolutions/patches/depth-blit-stencil-compat/build/sources.txt
+fixes-and-resolutions/patches/spore-path-throttle/build/classes/
+fixes-and-resolutions/patches/spore-path-throttle/build/sources.txt

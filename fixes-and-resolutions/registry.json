@@ -19,6 +19,25 @@
       "description": "Reads RENDER_FORENSICS v3 data from logs/latest.log and config/iris.properties, config/turbofps.json and the MakeUp sidecar; classifies every touched key as premise/budget/presentation; proposes a numeric-only change to config/iris.properties maxShadowRenderDistance (budget) derived from options.txt renderDistance. SHADOW_CASTING and all shader features stay enabled.",
       "module": "tuning/shader-budget-tuning.ts",
       "tier": "level_1_budget_step"
+    },
+    {
+      "id": "entity-shader-budget",
+      "kind": "config-tuning",
+      "title": "Entity-shader budget: TurboFPS shadowEntityDistance and shadowBlockEntityDistance",
+      "description": "Reads config/turbofps.json (numeric budgets shadowEntityDistance / shadowBlockEntityDistance), the RENDER_FORENSICS shader-on FRAME windows in logs/latest.log and the spark_profile_summary Render metrics (NormalHelper#computeFaceNormal + BufferBuilder#addVertex self time). Trigger: shader-on median FPS < 60 or median frame ms > 16.6, OR spark entity-shader self > 5% of the Render thread with shadowEntityDistance > 16. Action: shadowEntityDistance 32 -> 16 and shadowBlockEntityDistance 24 -> 12 (numeric-only). shadowCulling, entityCulling, iris enableShaders, SHADOW_CASTING and all shaderpack toggles stay unchanged; every turbofps key is classified premise/budget/presentation.",
+      "module": "tuning/entity-shader-budget.ts",
+      "tier": "level_1_budget_step"
+    },
+    {
+      "id": "spore-path-throttle",
+      "kind": "jar-install",
+      "title": "Spore path throttle: reuse fresh nearby paths and clamp ExpPathFinder visited-node budget",
+      "description": "Installs spore-path-throttle-1.0.0.jar (a Mixin mod): at HEAD of PathNavigation.createPath(Set, int, boolean, int, float), for mobs in com.Harbinger.Spore.* that hold a not-done path installed fewer than 10 navigation ticks ago whose target is within 2.0 blocks (distSqr <= 4.0) of the requested target, return the current path instead of running a full pathfinder sweep; and clamp Spore's ExpPathFinder(NodeEvaluator, int) maxVisitedNodes to 512 (the vanilla follow-range-32 budget). Aggro ranges, attack goals, spawn/despawn caps and the pathfinder itself are untouched. Preconditions: spore jar enabled in mods/, and the spark profile summary shows spore pathfinding self-time > 10% of entity tick time or > 3000 ms.",
+      "jar_source": "patches/spore-path-throttle/build/spore-path-throttle-1.0.0.jar",
+      "jar_target_name": "spore-path-throttle-1.0.0.jar",
+      "jar_sha256": "47bf6a7f7c1431a4562fddb42a6a8b6ccdb03fa45d6ead3f992cf60ccef67b98",
+      "patch_dir": "patches/spore-path-throttle",
+      "tier": "level_3_bytecode_bridge"
     }
   ],
   "tiers": [
