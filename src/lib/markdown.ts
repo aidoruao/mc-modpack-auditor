@@ -259,6 +259,78 @@ export function renderReportMarkdown(report: AuditReport): string {
     }
   }
   lines.push("");
+  const sps = spark.spark_profile_summary;
+  lines.push(`### Native spark profile (protobuf \`.sparkprofile\`)`);
+  lines.push("");
+  if (sps.skipped_reason !== null) lines.push(`- ${sps.skipped_reason}`);
+  for (const note of sps.notes) lines.push(`- Note: ${note}`);
+  for (const file of sps.files) {
+    lines.push(`- \`${file.file}\`: ${fmtBytes(file.bytes)}; sha256 \`${file.sha256}\``);
+    lines.push(
+      `  - metadata: start_time=${file.start_time_ms === null ? "n/a" : String(file.start_time_ms)}, end_time=${file.end_time_ms === null ? "n/a" : String(file.end_time_ms)}, interval=${file.interval_ms === null ? "n/a" : String(file.interval_ms)} ms, number_of_ticks=${file.number_of_ticks === null ? "n/a" : String(file.number_of_ticks)}, time_windows=${file.time_windows.length === 0 ? "none" : String(file.time_windows.length)}, threads=${file.threads_total}, invalid_refs=${file.invalid_refs}`,
+    );
+  }
+  if (sps.files.length > 0) {
+    const sm = sps.metrics.server;
+    const rm = sps.metrics.render;
+    const fmtMs = (v: number | null): string => (v === null ? "n/a" : `${String(v)} ms`);
+    const fmtPct = (v: number | null): string => (v === null ? "n/a" : `${String(v)}%`);
+    lines.push("");
+    lines.push(`| Server thread metric | Value |`);
+    lines.push(`| --- | --- |`);
+    lines.push(`| Thread total | ${fmtMs(sm.thread_total_ms)} |`);
+    lines.push(
+      `| tickServer | ${fmtMs(sm.tick_server_ms)} (${sm.tick_server_ms_per_tick === null ? "n/a" : `${String(sm.tick_server_ms_per_tick)} ms/tick`}) |`,
+    );
+    lines.push(
+      `| EntityTickList#forEach | ${fmtMs(sm.entity_tick_ms)} (${fmtPct(sm.entity_tick_share_of_tick_server_pct)} of tickServer) |`,
+    );
+    lines.push(
+      `| Spore subtree self | ${fmtMs(sm.spore_subtree_self_ms)} (${fmtPct(sm.spore_subtree_self_share_of_tick_server_pct)} of tickServer); ${fmtMs(sm.spore_under_entity_tick_self_ms)} under entity tick |`,
+    );
+    lines.push(
+      `| Spore pathfinding self (net.minecraft.world.level.pathfinder) | ${fmtMs(sm.spore_pathfinding_self_ms)} (${fmtPct(sm.spore_pathfinding_share_of_entity_tick_pct)} of entity tick; ${fmtPct(sm.spore_pathfinding_share_of_spore_self_pct)} of spore self) |`,
+    );
+    lines.push("");
+    lines.push(`| Render thread metric | Value |`);
+    lines.push(`| --- | --- |`);
+    lines.push(`| Thread total | ${fmtMs(rm.thread_total_ms)} |`);
+    lines.push(`| GPU sync wait (GL32C#nglClientWaitSync) | ${fmtMs(rm.gpu_sync_wait_ms)} (${fmtPct(rm.gpu_sync_wait_share_pct)}) |`);
+    lines.push(`| NormalHelper#computeFaceNormal | ${fmtMs(rm.compute_face_normal_ms)} |`);
+    lines.push(`| BufferBuilder#addVertex | ${fmtMs(rm.buffer_add_vertex_ms)} |`);
+    lines.push(`| Entity shader self (NormalHelper + addVertex) | ${fmtMs(rm.entity_shader_self_ms)} (${fmtPct(rm.entity_shader_share_pct)}) |`);
+    lines.push(`| Spore subtree self | ${fmtMs(rm.spore_subtree_self_ms)} (${fmtPct(rm.spore_subtree_share_pct)}) |`);
+    lines.push("");
+    lines.push(`#### Server subsystems under entity tick (self-time)`);
+    lines.push("");
+    for (const s of sm.subsystems_under_entity_tick) {
+      lines.push(`- \`${s.name}\`: ${fmtMs(s.self_ms)} (${fmtPct(s.share_of_entity_tick_pct)} of entity tick)`);
+    }
+    lines.push("");
+    lines.push(`#### Render spore renderers (inclusive time)`);
+    lines.push("");
+    for (const r of rm.spore_renderers) {
+      lines.push(`- \`${r.label}\`: inclusive ${String(r.inclusive_ms)} ms, self ${String(r.self_ms)} ms`);
+    }
+    lines.push("");
+    lines.push(`#### Top self-time nodes`);
+    lines.push("");
+    for (const file of sps.files) {
+      if (file.server !== null) {
+        lines.push(`- Server thread (total ${String(file.server.total_ms)} ms, ${file.server.nodes} nodes):`);
+        for (const e of file.server.top_self.slice(0, 10)) {
+          lines.push(`  - \`${e.label}\`: self ${String(e.self_ms)} ms, inclusive ${String(e.inclusive_ms)} ms`);
+        }
+      }
+      if (file.render !== null) {
+        lines.push(`- Render thread (total ${String(file.render.total_ms)} ms, ${file.render.nodes} nodes):`);
+        for (const e of file.render.top_self.slice(0, 10)) {
+          lines.push(`  - \`${e.label}\`: self ${String(e.self_ms)} ms, inclusive ${String(e.inclusive_ms)} ms`);
+        }
+      }
+    }
+  }
+  lines.push("");
 
   const forensics = report.forensics;
   lines.push(`## 5. Gameplay & death forensics`);

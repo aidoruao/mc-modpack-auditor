@@ -1,6 +1,9 @@
+import { openSync, readSync, closeSync } from "node:fs";
 import path from "node:path";
 import { byteLength, dirExists, fileExists, isRecord, listDirSorted, readTextFileOrNull } from "./lib/util.ts";
 import type { KnownPatterns, ProfilerSuspect } from "./lib/rules.ts";
+import { readSparkProfileFile, summarizeSparkProfiles } from "./lib/spark_proto.ts";
+import type { SparkProfileInput, SparkProfileSummary } from "./lib/spark_proto.ts";
 
 export interface JvmCheck {
   id: string;
@@ -54,6 +57,8 @@ export interface SparkAuditorSummary {
     notes: string[];
     skipped_reason: string | null;
   };
+  /** Native `.sparkprofile` (protobuf SamplerData) summary; see src/lib/spark_proto.ts. */
+  spark_profile_summary: SparkProfileSummary;
 }
 
 interface ProfileNodeInfo {
@@ -106,23 +111,69 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^${escaped}$`, "i");
 }
 
-function collectProfileFiles(instanceDir: string, rules: KnownPatterns, extraPaths: string[]): string[] {
-  const found = new Set<string>();
+function isSparkProfileName(filePath: string): boolean {
+  return /\.sparkprofile$/i.test(filePath);
+}
+
+/** First non-whitespace byte is `{` or `[` -> JSON export; anything else -> native protobuf. */
+function sniffJson(filePath: string): boolean {
+  let fd: number | null = null;
+  try {
+    fd = openSync(filePath, "r");
+    const head = Buffer.alloc(16);
+    const read = readSync(fd, head, 0, head.length, 0);
+    for (let i = 0; i < read; i += 1) {
+      const ch = head[i] ?? 0;
+      if (ch === 0x20 || ch === 0x09 || ch === 0x0a || ch === 0x0d || ch === 0xef || ch === 0xbb || ch === 0xbf) continue;
+      return ch === 0x7b || ch === 0x5b;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // closing a read-only fd cannot fail in a way that matters here
+      }
+    }
+  }
+}
+
+interface ProfileCandidates {
+  json: string[];
+  native: string[];
+}
+
+function collectProfileFiles(instanceDir: string, rules: KnownPatterns, extraPaths: string[]): ProfileCandidates {
+  const json = new Set<string>();
+  const native = new Set<string>();
   const matchers = rules.profiler.filename_patterns.map(globToRegExp);
   for (const relDir of rules.profiler.search_dirs) {
     const dir = path.join(instanceDir, relDir);
     if (!dirExists(dir)) continue;
     for (const name of listDirSorted(dir)) {
-      if (!matchers.some((re) => re.test(name))) continue;
       const full = path.join(dir, name);
-      if (fileExists(full)) found.add(full);
+      if (!fileExists(full)) continue;
+      if (isSparkProfileName(name)) native.add(full);
+      else if (matchers.some((re) => re.test(name))) json.add(full);
     }
   }
   for (const extra of extraPaths) {
     const resolved = path.resolve(extra);
-    if (fileExists(resolved)) found.add(resolved);
+    if (!fileExists(resolved)) continue;
+    if (isSparkProfileName(resolved)) native.add(resolved);
+    else if (/\.json$/i.test(resolved)) json.add(resolved);
+    else if (sniffJson(resolved)) json.add(resolved);
+    else native.add(resolved);
   }
-  return [...found].sort();
+  return { json: [...json].sort(), native: [...native].sort() };
+}
+
+function displayProfileName(instanceDir: string, file: string): string {
+  const rel = path.relative(instanceDir, file);
+  return rel.startsWith("..") || path.isAbsolute(rel) ? path.basename(file) : rel;
 }
 
 function walkProfileNodes(value: unknown, currentPath: string, nodes: ProfileNodeInfo[], counter: { count: number }, depth: number): void {
@@ -307,14 +358,15 @@ export function auditSpark(
     });
   }
 
-  const profileFiles = collectProfileFiles(instanceDir, rules, options.profilePaths);
+  const candidates = collectProfileFiles(instanceDir, rules, options.profilePaths);
+  const profileFiles = candidates.json;
+  const nativeProfileFiles = candidates.native;
   const notes: string[] = [];
   let nodesScanned = 0;
   const aggregated = new Map<string, ProfilerFinding>();
 
   for (const file of profileFiles) {
-    const rel = path.relative(instanceDir, file);
-    const display = rel.startsWith("..") || path.isAbsolute(rel) ? path.basename(file) : rel;
+    const display = displayProfileName(instanceDir, file);
     const scan = scanProfileFile(file, display, rules, notes);
     nodesScanned += scan.nodesScanned;
     for (const finding of scan.findings) {
@@ -351,6 +403,22 @@ export function auditSpark(
     return a.suspect_id < b.suspect_id ? -1 : a.suspect_id > b.suspect_id ? 1 : 0;
   });
 
+  const nativeInputs: SparkProfileInput[] = [];
+  const nativeNotes: string[] = [];
+  for (const file of nativeProfileFiles) {
+    const display = displayProfileName(instanceDir, file);
+    try {
+      nativeInputs.push({ file: display, profile: readSparkProfileFile(file) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      nativeNotes.push(`could not parse spark profile ${display}: ${message}`);
+    }
+  }
+  const profileSummary = summarizeSparkProfiles(nativeInputs);
+  if (nativeNotes.length > 0) {
+    profileSummary.notes = [...profileSummary.notes, ...nativeNotes].sort();
+  }
+
   return {
     jvm: {
       sources: [
@@ -376,10 +444,7 @@ export function auditSpark(
     },
     profiler: {
       files_scanned: profileFiles.length,
-      files: profileFiles.map((file) => {
-        const rel = path.relative(instanceDir, file);
-        return rel.startsWith("..") || path.isAbsolute(rel) ? path.basename(file) : rel;
-      }),
+      files: profileFiles.map((file) => displayProfileName(instanceDir, file)),
       nodes_scanned: nodesScanned,
       findings,
       notes: notes.sort(),
@@ -388,5 +453,6 @@ export function auditSpark(
           ? "No spark profiler JSON exports found (searched config/spark, spark, logs for *spark*.json / profile*.json / *.spark.json)."
           : null,
     },
+    spark_profile_summary: profileSummary,
   };
 }
