@@ -22,7 +22,10 @@ entity-tick subtree), `PathfindingContext#getBlockState` 1,664 ms, `WalkNodeEval
    extends the reuse window to a 2-block drift with a 10-tick age bound.
 2. **Visited-node budget — `ExpPathFinderBudgetMixin`**, `@ModifyVariable` on the
    `com.Harbinger.Spore.Sentities.AI.NeuralProcessing.Experimental.ExpPathFinder(NodeEvaluator, int)`
-   constructor (`argsOnly = true`, ordinal 0): clamps the `maxVisitedNodes` argument to at most 512.
+   constructor (`argsOnly = true`, ordinal 0, **static handler** — Mixin rejects a non-static
+   handler before the `super()` call with `handler before super() invocation must be static`,
+   which crashed the game on 2026-12-26; see `../../MANIFEST.md` incident): clamps the
+   `maxVisitedNodes` argument to at most 512.
    `PathNavigation` constructs its `PathFinder` with `floor(followRange * 16)`; vanilla follow range 32
    gives 512, Spore follow ranges go up to 128 (2048). The first clamp logs
    `spore-path-throttle: clamping ExpPathFinder maxVisitedNodes X -> 512`.
@@ -38,7 +41,7 @@ Nothing else changes: aggro ranges, attack goals, spawn/despawn caps, `EyeLayer`
 - `src/sporepaththrottle.mixins.json` — `mixins` list (common; derives from the client-srg jar, runs both sides)
 - `src/META-INF/neoforge.mods.toml` — mod metadata, `spore` optional dependency, `[[mixins]] config=...`
 - `build.sh` — `javac --release 21` + `jar --date=2026-01-01T00:00:00Z`; prints the jar SHA-256
-- `build/spore-path-throttle-1.0.0.jar` — built artifact, SHA-256 `61409a55…b755` pinned in `../../registry.json`
+- `build/spore-path-throttle-1.0.0.jar` — built artifact, SHA-256 `049a5021…7c7e` pinned in `../../registry.json`
 
 ## Install / revert
 
@@ -53,7 +56,7 @@ enabled in `mods/`, and the report's spark profile summary shows Spore pathfindi
   `createPath(Ljava/util/Set;IZIF)Lnet/minecraft/world/level/pathfinder/Path;` and
   `moveTo(Lnet/minecraft/world/level/pathfinder/Path;D)Z`, and the
   `@ModifyVariable(method="<init>", argsOnly=true, ordinal=0)` on the Spore `ExpPathFinder` target class.
-- Two builds give the same SHA-256 (`61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755`).
+- Two builds give the same SHA-256 (`049a50217f7cf26b99c4bd4869091fd4b12995a7b153b3f0e81c65ff73947c7e`).
 - **Not yet run in-game** (see `../../MANIFEST.md` gaps): startup Mixin application, the throttling log
   line and the FPS/pathfinding effect require a game launch + a focused 60 s test fight. After launching,
   look for `spore-path-throttle: reusing path` / `spore-path-throttle: clamping ExpPathFinder` in

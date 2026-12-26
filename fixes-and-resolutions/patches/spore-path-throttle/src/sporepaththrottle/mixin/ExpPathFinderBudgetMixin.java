@@ -20,6 +20,12 @@ import org.spongepowered.asm.mixin.injection.ModifyVariable;
  *
  * This mixin caps the constructor argument at 512 (the vanilla follow-range-32 budget).
  * Aggro ranges, attack goals, spawn/despawn caps and the PathFinder itself are untouched.
+ *
+ * The handler is static because Mixin requires every injector that targets a constructor
+ * before the super() delegate call (here @At("HEAD") of <init>) to be static — without
+ * static it throws InvalidInjectionException at class load and crashes the entity tick
+ * (observed 2026-12-26 16:16:59 and 16:49:17 on spore_1.21.1_2.2.0j_neo.jar, Busser
+ * evolution loading ExpPathFinder for the first time).
  */
 @Mixin(targets = "com.Harbinger.Spore.Sentities.AI.NeuralProcessing.Experimental.ExpPathFinder")
 public abstract class ExpPathFinderBudgetMixin {
@@ -31,7 +37,7 @@ public abstract class ExpPathFinderBudgetMixin {
     private static boolean spt$clampLogged;
 
     @ModifyVariable(method = "<init>", at = @At("HEAD"), argsOnly = true, ordinal = 0)
-    private int spt$clampVisitedNodes(int maxVisitedNodes) {
+    private static int spt$clampVisitedNodes(int maxVisitedNodes) {
         if (maxVisitedNodes > SPT_MAX_VISITED_NODES) {
             if (!spt$clampLogged) {
                 spt$clampLogged = true;

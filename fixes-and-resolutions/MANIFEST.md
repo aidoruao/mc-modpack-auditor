@@ -188,8 +188,9 @@ presentation = `hud`, `sharpness`, `upscaleMode`).
 ## Fix 4 — `spore-path-throttle` (jar-install, Mixin)
 
 `spore-path-throttle-1.0.0.jar` (sources in `patches/spore-path-throttle/`; built with
-`javac --release 21` + `jar --date=2026-01-01T00:00:00Z`; sha256
-`61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755`).
+`javac --release 21` + `jar --date=2026-01-01T00:00:00Z`; current sha256
+`049a50217f7cf26b99c4bd4869091fd4b12995a7b153b3f0e81c65ff73947c7e`; superseded 2026-12-25 value
+`61409a55…`, rebuilt after the 2026-12-26 crash fix).
 
 - Descriptors verified with `javap` before writing (rule 1.2): `PathNavigation.createPath(Set<BlockPos>, int,
   boolean, int, float)` is `(Ljava/util/Set;IZIF)Lnet/minecraft/world/level/pathfinder/Path;` in
@@ -206,9 +207,12 @@ presentation = `hud`, `sharpness`, `upscaleMode`).
   early-return extended from exact-`targetPos` equality to a 2-block drift with a 10-tick age
   bound. Any `Throwable` fails open (vanilla `createPath` runs).
 - Mixin 2 — `ExpPathFinderBudgetMixin` (`@ModifyVariable` on the `ExpPathFinder(NodeEvaluator, int)`
-  constructor, `argsOnly = true`): clamps `maxVisitedNodes` to at most 512 (the vanilla
-  follow-range-32 budget: PathNavigation builds the finder with `floor(followRange * 16)`; Spore
-  follow ranges go up to 128 → 2048).
+  constructor, `argsOnly = true`, `ordinal = 0`, **static handler** — Mixin's
+  `Injector.checkTargetForNode` requires every injector that targets a constructor before the
+  `super()` delegate call to be static; a non-static handler throws `InvalidInjectionException` at
+  class load, which crashed the game on 2026-12-26, see the incident below): clamps `maxVisitedNodes`
+  to at most 512 (the vanilla follow-range-32 budget: PathNavigation builds the finder with
+  `floor(followRange * 16)`; Spore follow ranges go up to 128 → 2048).
 - No aggro range, attack goal, spawn/despawn cap, EyeLayer/CustomArmorLayer, SHADOW_CASTING or
   `spore-common.toml` value is touched.
 - Preconditions: a `spore*.jar` is enabled in `mods/`; the report's spark profile shows Spore
@@ -280,3 +284,32 @@ shader-on frame cost (after_level gap) — a future sensor/resolver would need i
 - Post-apply audit (new jar installed, turbofps 16/12, iris maxShadowRenderDistance 6) run twice: `audit-report.json` sha256 `eeeb4012557294e034ea82d51575fdc36582c4883c1b50f8b1358b2fb52f7527`, `audit-report.md` sha256 `ff9f7ef0af3dbc45d0ab8c092b1aad7718fb3f512aac8c897fbd75fbdab2abd9` — byte-identical; active mixin collisions 0, GL errors 0, spark summary unchanged.
 - **Independent review (second reviewer agent, VERDICT PASS, no MAJOR+).** Fixed afterwards: (1) the `shadowEntityDistance` rationale no longer claims `shadowBlockEntityDistance` stays unchanged (same module changes it 24 → 12); (2) `skipped_reason` when every discovered `.sparkprofile` failed to parse now says so instead of "no files found" (`4_spark_auditor.ts`, test extended); (3) `spt$reuseCount` dead field removed from `PathNavigationReuseMixin`; (4) the `spore` jar precondition regex accepts a bare `spore.jar` and never matches this patch's own `spore-path-throttle-*.jar` (test added); (5) optional chaining on `report.spark_profile` for a legacy report object. The mixin source change rebuilt the jar twice → sha256 `61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755` (registry updated). Re-applied to the instance: `--apply` replaced `mods/spore-path-throttle-1.0.0.jar` (backup `spore-path-throttle-1.0.0.jar.bak.20261226T001307Z`, pre `47bf6a7f…`, post `61409a55…`); the stale report correctly refused `shader-budget-tuning` (report 9 ≠ live 6) and `entity-shader-budget` (report 32 ≠ live 16); `state.json.applied` = 6 entries.
 - Not verified: a live launch with `spore-path-throttle-1.0.0.jar` (startup Mixin apply, throttling log line, FPS/pathfinding after a 60 s focused test fight). Comparing post-change fps against the 44.5 fps baseline is the user's next step, remembering the shaderpack was switched to `FOOTAGE_1.1.zip` after that baseline was measured.
+
+
+## Incident — 2026-12-26 crash and fix (`ExpPathFinderBudgetMixin` handler must be static)
+
+- **Crash.** `crash-reports/crash-2026-12-26_16.49.17-server.txt` (`Description: Ticking entity`;
+  entity `spore:inf_human` `InfectedHuman` evolving): `MixinTransformerError` →
+  `MixinApplyError: Mixin [sporepaththrottle.mixins.json:ExpPathFinderBudgetMixin from mod
+  sporepaththrottle] ... FAILED during APPLY` → `InvalidInjectionException: @ModifyVariable handler
+  before super() invocation must be static in injector
+  com/Harbinger/Spore/Sentities/AI/NeuralProcessing/Experimental/ExpPathFinder::spt$clampVisitedNodes`.
+  First occurrence 16:16:59 (Gargoyl construction loading `ExpPathFinder`), 28 apply failures in
+  `logs/latest.log`, fatal `Ticking entity` at 16:49:16 with the entity at `-499.86, 54.00, -329.57`.
+  The static rule is in `sponge-mixin 0.16.4+mixin.0.8.7` `org.spongepowered.asm.mixin.injection.code.Injector.checkTargetForNode`
+  (bytecode: `if (!isStatic) throw InvalidInjectionException("%s handler before %s() invocation must be static ...")`).
+- **What still worked.** `PathNavigationReuseMixin` applied and logged 166
+  `spore-path-throttle: reusing path` lines between 16:17:04 and 16:49 (ages 0–9 ticks, targets
+  within 2.0 blocks). No `clamping ExpPathFinder` line ever appeared (the mixin never applied).
+- **Fix.** `spt$clampVisitedNodes` is now `private static`. Jar rebuilt twice →
+  sha256 `049a50217f7cf26b99c4bd4869091fd4b12995a7b153b3f0e81c65ff73947c7e`; `registry.json`
+  updated; re-applied to the instance with `--apply` (backup
+  `mods/spore-path-throttle-1.0.0.jar.bak.20261226T215354Z`, pre `61409a55…`, post `049a5021…`).
+- **Guards added.** `tests/spore_mixin.test.ts` (3 tests: registry sha, static-before-super rule on
+  the javap of the built jar, descriptor/mixin-target strings); `tests/mixin_inspector.test.ts`
+  (2 tests: the Stage 2 inspector now reports a non-static `<init>` HEAD handler as an inspector
+  error; verified against the old jar and a synthetic javac-compiled jar). `npm test` 34/34.
+- **Not yet verified in game** (same residual as before): the patched jar has not been loaded by
+  Minecraft yet. Watch `logs/latest.log` for `spore-path-throttle: clamping ExpPathFinder
+  maxVisitedNodes X -> 512` (first clamp) and absence of `Mixin apply for mod sporepaththrottle
+  failed`.

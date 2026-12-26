@@ -81,6 +81,7 @@ interface ParsedHandler {
   annotation: string;
   annotation_full: string;
   handler: string;
+  is_static: boolean;
   method_targets: string[];
   at_specs: AtSpec[];
   constants: Record<string, string>[];
@@ -313,12 +314,24 @@ function parseClassSection(lines: string[], rules: KnownPatterns): ParsedClass |
   let mixinPriority: number | null = null;
   const handlers: ParsedHandler[] = [];
   let currentMethod: string | null = null;
+  let currentMethodStatic = false;
   let i = 1;
   while (i < lines.length) {
     const line = lines[i] ?? "";
     const methodMatch = /^  [^ \t].*?([\w$.]+)\([^()]*\)(?: throws [\w$.]+)?;\s*$/.exec(line);
     if (methodMatch !== null && methodMatch[1] !== undefined) {
       currentMethod = methodMatch[1];
+      currentMethodStatic = false;
+      // javap prints the access flags a few lines below the method header ("flags: (0x000a) ACC_PRIVATE, ACC_STATIC")
+      for (let k = i + 1; k < lines.length && k <= i + 8; k += 1) {
+        const probe = lines[k] ?? "";
+        if (/^  [^ \t]/.test(probe)) break;
+        const flagsMatch = /^\s+flags: \(0x[0-9a-f]+\)\s*(.*)$/.exec(probe);
+        if (flagsMatch !== null) {
+          currentMethodStatic = /\bACC_STATIC\b/.test(flagsMatch[1] ?? "");
+          break;
+        }
+      }
       i += 1;
       continue;
     }
@@ -365,6 +378,7 @@ function parseClassSection(lines: string[], rules: KnownPatterns): ParsedClass |
               annotation: shortName,
               annotation_full: fullName,
               handler: currentMethod,
+              is_static: currentMethodStatic,
               method_targets: extractMethodTargets(block),
               at_specs: extractAtSpecs(block),
               constants: extractConstants(block),
@@ -459,6 +473,12 @@ function canonicalConstantSelector(constant: Record<string, string>): string {
     parts.push(`${key}=${value}`);
   }
   return parts.join(",");
+}
+
+function isConstructorHeadHandler(handler: ParsedHandler): boolean {
+  const targetsConstructor = handler.method_targets.some((spec) => methodNameFromSpec(spec) === "<init>");
+  const atHead = handler.at_specs.some((at) => at.value !== null && at.value.toUpperCase() === "HEAD");
+  return targetsConstructor && atHead;
 }
 
 function methodNameFromSpec(spec: string): string {
@@ -668,6 +688,16 @@ export async function auditMixins(instanceDir: string, rules: KnownPatterns): Pr
       for (const handler of parsed.handlers) {
         handlersTotal += 1;
         handlerAnnotationCounts[handler.annotation] = (handlerAnnotationCounts[handler.annotation] ?? 0) + 1;
+        // Mixin rejects any injector whose target lands before the super()/this() delegate call in a
+        // constructor when the handler is not static: "handler before super() invocation must be
+        // static" (Injector.checkTargetForNode). At HEAD of <init> that is always the case. A
+        // non-static handler here throws InvalidInjectionException when the target class is loaded,
+        // which surfaces as a MixinTransformerError / "Ticking entity" crash in game.
+        if (!handler.is_static && isConstructorHeadHandler(handler)) {
+          errors.push(
+            `invalid handler: ${parsed.fqcn}#${handler.handler} (@${handler.annotation}) targets <init> at HEAD but is not static; Mixin throws InvalidInjectionException ("handler before super() invocation must be static") at class load`,
+          );
+        }
         if (!rules.mixin.collision_annotations.includes(handler.annotation)) continue;
         if (parsed.mixin_targets.length === 0) continue;
 
