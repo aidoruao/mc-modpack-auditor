@@ -47,7 +47,7 @@ interface FixtureOptions {
   sparkEntityShaderSharePct?: number | null;
   sparkPathfindingSelfMs?: number | null;
   turbofps?: string;
-  sporeJar?: boolean;
+  sporeJar?: string | boolean;
 }
 
 interface Fixture {
@@ -71,7 +71,11 @@ function makeFixture(options: FixtureOptions = {}): Fixture {
   writeFileSync(path.join(instance, "options.txt"), "renderDistance:12\nmaxFps:260\n");
   writeFileSync(path.join(instance, "shaderpacks", "FOOTPACK.zip"), "placeholder");
   writeFileSync(path.join(instance, "mods", "kubejs-neoforge-2101.7.2-build.381.jar"), "kjs");
-  if (options.sporeJar === true) writeFileSync(path.join(instance, "mods", "spore_1.21.1_2.2.0j_neo.jar"), "spore");
+  if (typeof options.sporeJar === "string") {
+    writeFileSync(path.join(instance, "mods", options.sporeJar), "spore");
+  } else if (options.sporeJar === true) {
+    writeFileSync(path.join(instance, "mods", "spore_1.21.1_2.2.0j_neo.jar"), "spore");
+  }
   const fps = options.shaderOnFps === undefined ? 45 : options.shaderOnFps;
   const tail = fps === null ? "" : frameLine(1, false, 80) + frameLine(2, true, fps);
   writeFileSync(path.join(instance, "logs", "latest.log"), tail);
@@ -289,4 +293,16 @@ test("spore-path-throttle: refused when the spark profile pathfinding share is b
   const sec = section(r.out, "spore-path-throttle");
   assert.ok(sec.includes("status: REFUSED"), sec);
   assert.ok(sec.includes("spore pathfinding self-time"), sec);
+});
+
+test("spore-path-throttle: a bare spore.jar satisfies the spore precondition, this patch's own jar does not", () => {
+  const bare = makeFixture({ sporeJar: "spore.jar", sparkPathfindingSelfMs: 5284 });
+  const r1 = run(["--audit-report", bare.report, "--state", bare.state]);
+  assert.ok(section(r1.out, "spore-path-throttle").includes("status: APPLICABLE"), r1.out);
+
+  const ownOnly = makeFixture({ sporeJar: "spore-path-throttle-1.0.0.jar", sparkPathfindingSelfMs: 5284 });
+  const r2 = run(["--audit-report", ownOnly.report, "--state", ownOnly.state]);
+  const sec = section(r2.out, "spore-path-throttle");
+  assert.ok(sec.includes("status: REFUSED"), sec);
+  assert.ok(sec.includes("spore jar enabled in mods/"), sec);
 });

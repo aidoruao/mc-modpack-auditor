@@ -46,7 +46,7 @@ Coupling information-gathering with mutation produces exactly the failures those
 
 **Information Stage (unbounded read-only sensors).** `src/1_*.ts` … `src/7_*.ts` plus `companion-mod/gl-forensics/` and `kubejs/client_scripts/render_forensics.js` emit canonical evidence into `audit-report.json`. Sensors are open-ended and strictly read-only.
 
-**Resolution Stage (emergent, precondition-gated resolvers).** This directory. Each resolver attaches to a verified `audit-report.json` signature and applies the lowest-invasive tier: **Level 1 Budget Step** (numeric config budget), **Level 2 Config Align** (non-numeric alignment), **Level 3 Bytecode Bridge** (runtime Mixin jar), **Level 4 Owner Escalation** (report only). `registry.json` carries the `tier` of each fix: `shader-budget-tuning` = level 1, `depth-blit-stencil-compat` = level 3.
+**Resolution Stage (emergent, precondition-gated resolvers).** This directory. Each resolver attaches to a verified `audit-report.json` signature and applies the lowest-invasive tier: **Level 1 Budget Step** (numeric config budget), **Level 2 Config Align** (non-numeric alignment), **Level 3 Bytecode Bridge** (runtime Mixin jar), **Level 4 Owner Escalation** (report only). `registry.json` carries the `tier` of each fix: `shader-budget-tuning` = level 1, `entity-shader-budget` = level 1, `depth-blit-stencil-compat` = level 3, `spore-path-throttle` = level 3.
 
 **Non-goals.** Not an in-game GUI/HUD mod and not a keybind multiplexer (Controlling / KeyBindJS cover that). Duplicate keybinds or overlapping controls, if ever detected by a sensor, are resolved by deterministic `options.txt`/config remapping or escalated to Level 4 — never by injecting UI widgets.
 
@@ -59,10 +59,16 @@ fixes-and-resolutions/
 ├── apply_resolutions.ts        CLI (--audit-report, --dry-run default, --apply, --revert, --state)
 ├── lib/audit_report.ts         read-only view of audit-report.json fields used by preconditions
 ├── tuning/shader-budget-tuning.ts   budget-only analysis for RENDER_FORENSICS + config files
+├── tuning/entity-shader-budget.ts   budget-only analysis for turboFPS shadowEntityDistance
 ├── patches/depth-blit-stencil-compat/
 │   ├── src/...                 Mixin mod sources (NeoForge 1.21.1, Mojmap)
 │   ├── build.sh                javac --release 21 + jar (reproducible --date)
 │   ├── build/depth-stencil-compat-1.0.0.jar
+│   └── README.md
+├── patches/spore-path-throttle/
+│   ├── src/...                 PathNavigation reuse + ExpPathFinder budget Mixin mod sources
+│   ├── build.sh                javac --release 21 + jar (reproducible --date)
+│   ├── build/spore-path-throttle-1.0.0.jar
 │   └── README.md
 └── state.json                  created by --apply (git-ignored): applied[] + history[], sha256s
 ```
@@ -153,6 +159,63 @@ script `kubejs/client_scripts/render_forensics.js`), `config/iris.properties`, `
   `config/iris.properties` value (a stale report cannot authorize a change it never audited); the
   report's `options.txt renderDistance` (when present) equals the live value; at least one numeric proposal exists.
 
+## Fix 3 — `entity-shader-budget` (config-tuning)
+
+`tuning/entity-shader-budget.ts` reads `config/turbofps.json`, the RENDER_FORENSICS shader-on
+FRAME windows in `logs/latest.log` (reusing `analyseShaderBudget`) and the audit report's
+`spark_auditor.spark_profile_summary` Render metrics. Every turbofps key is classified per OE §2
+by the shared `classifyTurbofpsKeys` (premise = boolean feature toggle; budget = numeric bound;
+presentation = `hud`, `sharpness`, `upscaleMode`).
+
+- Trigger (OR): (a) RENDER_FORENSICS shader-on median FPS < 60 or median frame ms > 16.6; or
+  (b) spark entity-shader self (`NormalHelper#computeFaceNormal` + `BufferBuilder#addVertex`)
+  > 5 % of the Render thread AND `shadowEntityDistance` > 16.
+- Action (numeric only): `shadowEntityDistance` 32 → 16 and `shadowBlockEntityDistance` 24 → 12.
+  Line-precise edits (`FileEdit` per key); the planner simulates the edit, re-parses the JSON
+  and refuses unless only the proposed numeric keys changed. `shadowCulling`, `entityCulling`,
+  `renderScalePercent`, `enableShaders`, `SHADOW_CASTING` and every shaderpack toggle are
+  untouched.
+- Preconditions: report `iris.enable_shaders == true`; `config/turbofps.json` exists and parses;
+  the report's `turbofps.shadowEntityDistance` (when present) equals the live value; a trigger
+  above holds; at least one numeric proposal; the line edit is located; the simulated edit
+  parses to the same JSON with only those keys changed.
+- Evidence for the trigger from the 2026-12-25 profile: `NormalHelper#computeFaceNormal`
+  8,352 ms self + `BufferBuilder#addVertex` 3,736 ms self = 12,088 ms = 9.08 % of the Render
+  thread; `shadowEntityDistance` 32 > 16. The Render thread's largest leaf is
+  `GL32C#nglClientWaitSync` (18,620 ms, 13.99 % — the frame is GPU-bound), which this CPU-side
+  budget step does not claim to fix.
+
+## Fix 4 — `spore-path-throttle` (jar-install, Mixin)
+
+`spore-path-throttle-1.0.0.jar` (sources in `patches/spore-path-throttle/`; built with
+`javac --release 21` + `jar --date=2026-01-01T00:00:00Z`; sha256
+`61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755`).
+
+- Descriptors verified with `javap` before writing (rule 1.2): `PathNavigation.createPath(Set<BlockPos>, int,
+  boolean, int, float)` is `(Ljava/util/Set;IZIF)Lnet/minecraft/world/level/pathfinder/Path;` in
+  `client-1.21.1-20240808.144430-srg.jar`; `PathNavigation.moveTo(Path, double)` is
+  `(Lnet/minecraft/world/level/pathfinder/Path;D)Z`; `PathFinder.<init>(NodeEvaluator, int)`;
+  Spore's `ExpPathFinder.<init>(NodeEvaluator, int)` (javap on `spore_1.21.1_2.2.0j_neo.jar`)
+  passes that int straight to `PathFinder`; Spore `HybridPathNavigation.createPath(BlockPos,int)`
+  → `GroundPathNavigation.createPath` → `PathNavigation.createPath(Set, int, boolean, int, float)`.
+- Mixin 1 — `PathNavigationReuseMixin` (HEAD of `createPath(Set,IZIF)`): for a `mob` whose class
+  is `com.Harbinger.Spore.*`, when the navigation holds a path that is not done and was
+  installed fewer than 10 navigation ticks ago (a stamp is set at HEAD of
+  `moveTo(Path, double)` when the path will be assigned), and any requested target is within
+  2.0 blocks (`distSqr <= 4.0`) of `path.getTarget()`, `cir.setReturnValue(path)` — the vanilla
+  early-return extended from exact-`targetPos` equality to a 2-block drift with a 10-tick age
+  bound. Any `Throwable` fails open (vanilla `createPath` runs).
+- Mixin 2 — `ExpPathFinderBudgetMixin` (`@ModifyVariable` on the `ExpPathFinder(NodeEvaluator, int)`
+  constructor, `argsOnly = true`): clamps `maxVisitedNodes` to at most 512 (the vanilla
+  follow-range-32 budget: PathNavigation builds the finder with `floor(followRange * 16)`; Spore
+  follow ranges go up to 128 → 2048).
+- No aggro range, attack goal, spawn/despawn cap, EyeLayer/CustomArmorLayer, SHADOW_CASTING or
+  `spore-common.toml` value is touched.
+- Preconditions: a `spore*.jar` is enabled in `mods/`; the report's spark profile shows Spore
+  pathfinding self-time > 10 % of entity tick time OR > 3,000 ms (`PathfindingContext#getBlockState`
+  + `WalkNodeEvaluator#checkNeighbourBlocks` etc. inside the Spore subtree); the built jar's
+  SHA-256 matches `registry.json`.
+
 ## CLI contract (`apply_resolutions.ts`)
 
 ```
@@ -205,3 +268,15 @@ Live verification (2026-12-25):
 
 Remaining gaps: none of the planned verification steps. Open question (not in scope): what drives the
 shader-on frame cost (after_level gap) — a future sensor/resolver would need its own trace.
+
+## Verification — 2026-12-25 session 6 (native spark parser, entity-shader budget, spore path throttle)
+
+- `npx tsc --noEmit` exit 0; `npm test` 29/29 (`tests/spark_proto.test.ts` 8, `tests/new_resolutions.test.ts` 9, plus the existing 12).
+- Audit run twice against the live instance with `--profile iIejGuBWVl.sparkprofile`: `audit-report.json` sha256 `84c9424478b0a6940df1b322753cfdfccf815482769c879a3860439359ee56af` and `audit-report.md` sha256 `581d62867895359191321e010bacb9580a1aa60d95f7ab7aebfed2ea75f41efd` — both byte-identical across the two runs (schema 1.5.0).
+- `patches/spore-path-throttle/build.sh` built twice → identical sha256 `61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755`; `javap -v` shows the `@Mixin`/`@Inject`/`@ModifyVariable` targets and the `createPath(Ljava/util/Set;IZIF)Lnet/minecraft/world/level/pathfinder/Path;` / `moveTo(Lnet/minecraft/world/level/pathfinder/Path;D)Z` descriptors. `setup.sh` now builds all three jars when `MC_LIBRARIES` exists (skips with a message otherwise; `--check` reports only).
+- Dry-run on the real report: `depth-blit-stencil-compat` REFUSED (0 GL errors — already fixed); `shader-budget-tuning` APPLICABLE 9 → 6 (because `options.txt` renderDistance is now 12: `max(4, min(9, ceil(12/2))) = 6`); `entity-shader-budget` APPLICABLE 32 → 16 / 24 → 12 (trigger (a) true with median fps 15, trigger (b) true with 9.08 % spark share and shadowEntityDistance 32); `spore-path-throttle` APPLICABLE (5,284 ms = 13.36 % of entity tick).
+- `--apply`: applied `shader-budget-tuning` (`iris.properties` 9 → 6, backup `iris.properties.bak.20261225T231454Z`, pre `bb133eef…`, post `19c85566…`), `entity-shader-budget` (`turbofps.json` 32 → 16 / 24 → 12, backup `turbofps.json.bak.20261225T231454Z`, pre `59c659f8…`, post `d20393a3…`), `spore-path-throttle` (added `mods/spore-path-throttle-1.0.0.jar`, sha256 `61409a55…`); `depth-blit-stencil-compat` refused. `state.json.applied` now has 5 entries (2 from session 5, 3 from this session), history 0.
+- Measurement caveat found in the dry-run: 301 of 382 shader-on FRAME windows in the current `logs/latest.log` report exactly 15.0 fps = `config/turbofps.json` `unfocusedFpsValue` 15 (TurboFPS `unfocusedFps=true` caps an unfocused window), so the shader-on median 15 is dominated by unfocused windows (inside the spark capture window 17:38:01–17:40:15 the 26 FRAME records have median 23.7 fps, range 17.2–38.4, none at 15.0; after 17:40:15, 249/258 windows are exactly 15.0). The spark trigger (b) is the load-bearing precondition for `entity-shader-budget`; the FPS trigger (a) is not reliable until a window is focused during a test. Not fixed here — documented.
+- Post-apply audit (new jar installed, turbofps 16/12, iris maxShadowRenderDistance 6) run twice: `audit-report.json` sha256 `eeeb4012557294e034ea82d51575fdc36582c4883c1b50f8b1358b2fb52f7527`, `audit-report.md` sha256 `ff9f7ef0af3dbc45d0ab8c092b1aad7718fb3f512aac8c897fbd75fbdab2abd9` — byte-identical; active mixin collisions 0, GL errors 0, spark summary unchanged.
+- **Independent review (second reviewer agent, VERDICT PASS, no MAJOR+).** Fixed afterwards: (1) the `shadowEntityDistance` rationale no longer claims `shadowBlockEntityDistance` stays unchanged (same module changes it 24 → 12); (2) `skipped_reason` when every discovered `.sparkprofile` failed to parse now says so instead of "no files found" (`4_spark_auditor.ts`, test extended); (3) `spt$reuseCount` dead field removed from `PathNavigationReuseMixin`; (4) the `spore` jar precondition regex accepts a bare `spore.jar` and never matches this patch's own `spore-path-throttle-*.jar` (test added); (5) optional chaining on `report.spark_profile` for a legacy report object. The mixin source change rebuilt the jar twice → sha256 `61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755` (registry updated). Re-applied to the instance: `--apply` replaced `mods/spore-path-throttle-1.0.0.jar` (backup `spore-path-throttle-1.0.0.jar.bak.20261226T001307Z`, pre `47bf6a7f…`, post `61409a55…`); the stale report correctly refused `shader-budget-tuning` (report 9 ≠ live 6) and `entity-shader-budget` (report 32 ≠ live 16); `state.json.applied` = 6 entries.
+- Not verified: a live launch with `spore-path-throttle-1.0.0.jar` (startup Mixin apply, throttling log line, FPS/pathfinding after a 60 s focused test fight). Comparing post-change fps against the 44.5 fps baseline is the user's next step, remembering the shaderpack was switched to `FOOTAGE_1.1.zip` after that baseline was measured.

@@ -35,7 +35,7 @@
       "description": "Installs spore-path-throttle-1.0.0.jar (a Mixin mod): at HEAD of PathNavigation.createPath(Set, int, boolean, int, float), for mobs in com.Harbinger.Spore.* that hold a not-done path installed fewer than 10 navigation ticks ago whose target is within 2.0 blocks (distSqr <= 4.0) of the requested target, return the current path instead of running a full pathfinder sweep; and clamp Spore's ExpPathFinder(NodeEvaluator, int) maxVisitedNodes to 512 (the vanilla follow-range-32 budget). Aggro ranges, attack goals, spawn/despawn caps and the pathfinder itself are untouched. Preconditions: spore jar enabled in mods/, and the spark profile summary shows spore pathfinding self-time > 10% of entity tick time or > 3000 ms.",
       "jar_source": "patches/spore-path-throttle/build/spore-path-throttle-1.0.0.jar",
       "jar_target_name": "spore-path-throttle-1.0.0.jar",
-      "jar_sha256": "47bf6a7f7c1431a4562fddb42a6a8b6ccdb03fa45d6ead3f992cf60ccef67b98",
+      "jar_sha256": "61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755",
       "patch_dir": "patches/spore-path-throttle",
       "tier": "level_3_bytecode_bridge"
     }

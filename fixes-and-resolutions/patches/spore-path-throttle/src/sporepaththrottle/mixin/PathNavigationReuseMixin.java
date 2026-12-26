@@ -58,9 +58,6 @@ public abstract class PathNavigationReuseMixin {
     private int spt$pathStamp;
 
     @Unique
-    private int spt$reuseCount;
-
-    @Unique
     private boolean spt$reuseLogged;
 
     @Inject(
@@ -102,7 +99,6 @@ public abstract class PathNavigationReuseMixin {
                     continue;
                 }
                 if (existing.distSqr(requested) <= SPT_MAX_TARGET_DRIFT_SQR) {
-                    this.spt$reuseCount += 1;
                     if (!this.spt$reuseLogged) {
                         this.spt$reuseLogged = true;
                         LOGGER.info(

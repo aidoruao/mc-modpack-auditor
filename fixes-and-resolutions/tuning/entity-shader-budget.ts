@@ -112,12 +112,12 @@ export function analyseEntityShaderBudget(instanceDir: string, report?: FixAudit
     notes.push("No RENDER_FORENSICS shader-on FRAME windows in logs/latest.log; trigger (a) unavailable.");
   }
 
-  const sparkShare = report?.spark_profile.render.entity_shader_share_pct ?? null;
+  const sparkShare = report?.spark_profile?.render?.entity_shader_share_pct ?? null;
   const sparkOverThreshold = sparkShare !== null && sparkShare > SPARK_ENTITY_SHADER_SHARE_PCT_THRESHOLD;
   const shadowOverBudget = shadowEntityDistance !== null && shadowEntityDistance > SHADOW_ENTITY_DISTANCE_BUDGET;
   if (report === undefined) {
     notes.push("No audit report passed; spark profile trigger (b) unavailable.");
-  } else if (report.spark_profile.files === 0 || sparkShare === null) {
+  } else if ((report.spark_profile?.files ?? 0) === 0 || sparkShare === null) {
     notes.push(
       "audit report carries no spark_profile_summary Render metrics (run the audit with --profile <file.sparkprofile> or place *.sparkprofile in config/spark/); trigger (b) unavailable.",
     );
@@ -139,7 +139,7 @@ export function analyseEntityShaderBudget(instanceDir: string, report?: FixAudit
       proposed: String(SHADOW_ENTITY_DISTANCE_BUDGET),
       rationale:
         `shadowEntityDistance is a numeric budget (TurboFPS shadow entity culling distance). ${triggerText}. ` +
-        `New value = ${SHADOW_ENTITY_DISTANCE_BUDGET} (budget floor). shadowCulling, entityCulling, shadowBlockEntityDistance and all shaderpack toggles stay unchanged.`,
+        `New value = ${SHADOW_ENTITY_DISTANCE_BUDGET} (budget floor). shadowCulling, entityCulling and all shaderpack toggles stay unchanged.`,
     });
   } else if (shadowEntityDistance !== null) {
     notes.push(

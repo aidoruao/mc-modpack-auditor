@@ -418,6 +418,9 @@ export function auditSpark(
   if (nativeNotes.length > 0) {
     profileSummary.notes = [...profileSummary.notes, ...nativeNotes].sort();
   }
+  if (nativeProfileFiles.length > 0 && nativeInputs.length === 0) {
+    profileSummary.skipped_reason = `All ${nativeProfileFiles.length} discovered spark .sparkprofile file(s) failed to parse (see notes).`;
+  }
 
   return {
     jvm: {

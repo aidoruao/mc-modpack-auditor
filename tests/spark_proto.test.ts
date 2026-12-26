@@ -284,6 +284,10 @@ test("auditSpark still scans JSON exports and a malformed .sparkprofile is a not
   assert.ok(summary.profiler.findings.some((f) => f.suspect_id === "gl_get_integerv"));
   assert.equal(summary.spark_profile_summary.files.length, 0);
   assert.ok(summary.spark_profile_summary.notes.some((n) => n.includes("could not parse spark profile")));
+  assert.equal(
+    summary.spark_profile_summary.skipped_reason,
+    "All 1 discovered spark .sparkprofile file(s) failed to parse (see notes).",
+  );
 });
 
 test("real spark profile (when present) decodes to the recorded server/render numbers", (t) => {

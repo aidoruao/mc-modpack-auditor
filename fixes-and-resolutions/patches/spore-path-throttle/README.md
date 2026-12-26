@@ -38,7 +38,7 @@ Nothing else changes: aggro ranges, attack goals, spawn/despawn caps, `EyeLayer`
 - `src/sporepaththrottle.mixins.json` — `mixins` list (common; derives from the client-srg jar, runs both sides)
 - `src/META-INF/neoforge.mods.toml` — mod metadata, `spore` optional dependency, `[[mixins]] config=...`
 - `build.sh` — `javac --release 21` + `jar --date=2026-01-01T00:00:00Z`; prints the jar SHA-256
-- `build/spore-path-throttle-1.0.0.jar` — built artifact, SHA-256 `47bf6a7f…7b98` pinned in `../../registry.json`
+- `build/spore-path-throttle-1.0.0.jar` — built artifact, SHA-256 `61409a55…b755` pinned in `../../registry.json`
 
 ## Install / revert
 
@@ -53,7 +53,7 @@ enabled in `mods/`, and the report's spark profile summary shows Spore pathfindi
   `createPath(Ljava/util/Set;IZIF)Lnet/minecraft/world/level/pathfinder/Path;` and
   `moveTo(Lnet/minecraft/world/level/pathfinder/Path;D)Z`, and the
   `@ModifyVariable(method="<init>", argsOnly=true, ordinal=0)` on the Spore `ExpPathFinder` target class.
-- Two builds give the same SHA-256 (`47bf6a7f7c1431a4562fddb42a6a8b6ccdb03fa45d6ead3f992cf60ccef67b98`).
+- Two builds give the same SHA-256 (`61409a556be50c7f6ed96e6c94198d2625d7cae150fc1b8cd5006cba443eb755`).
 - **Not yet run in-game** (see `../../MANIFEST.md` gaps): startup Mixin application, the throttling log
   line and the FPS/pathfinding effect require a game launch + a focused 60 s test fight. After launching,
   look for `spore-path-throttle: reusing path` / `spore-path-throttle: clamping ExpPathFinder` in

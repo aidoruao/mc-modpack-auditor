@@ -543,21 +543,34 @@ function planSporePathThrottle(instanceDir: string, report: FixAuditReport, fix:
 
   const modsDir = path.join(instanceDir, "mods");
   const modEntries = dirExists(modsDir) ? listDirSorted(modsDir) : [];
-  const spore = modEntries.find((n) => /^spore[_-].*\.jar$/i.test(n));
-  const sporeDisabled = modEntries.find((n) => /^spore[_-].*\.jar\.disabled$/i.test(n));
+  // The Spore mod jar is `spore_<mcver>_<ver>_neo.jar` / `spore-<ver>.jar` / `spore.jar`; this patch's own jar
+  // (`spore-path-throttle-1.0.0.jar`) must never satisfy the "spore is installed" precondition.
+  const isSporeJar = (n: string): boolean =>
+    /^spore(\.jar$|[._-].*\.jar$)/i.test(n) && !/^spore[-_]?path[-_]?throttle/i.test(n);
+  const spore = modEntries.find(isSporeJar);
+  const sporeDisabled = modEntries.find((n) => /^spore(\.jar|[._-].*\.jar)\.disabled$/i.test(n) && !/^spore[-_]?path[-_]?throttle/i.test(n));
   pre.push({
     name: "instance: spore jar enabled in mods/",
     ok: spore !== undefined,
-    detail: spore ?? (sporeDisabled ? `${sporeDisabled} is disabled; re-enable spore first` : "no spore*.jar in mods/"),
+    detail: spore ?? (sporeDisabled ? `${sporeDisabled} is disabled; re-enable spore first` : "no spore jar in mods/"),
   });
 
-  const spark = report.spark_profile.server;
+  const spark = report.spark_profile?.server ?? {
+    thread_total_ms: null,
+    tick_server_ms: null,
+    tick_server_ms_per_tick: null,
+    entity_tick_ms: null,
+    entity_tick_share_of_tick_server_pct: null,
+    spore_subtree_self_ms: null,
+    spore_pathfinding_self_ms: null,
+    spore_pathfinding_share_of_entity_tick_pct: null,
+  };
   const shareOk = spark.spore_pathfinding_share_of_entity_tick_pct !== null && spark.spore_pathfinding_share_of_entity_tick_pct > 10;
   const msOk = spark.spore_pathfinding_self_ms !== null && spark.spore_pathfinding_self_ms > 3000;
   pre.push({
     name: "report: spore pathfinding self-time > 10% of entity tick time or > 3000 ms in the profile",
     ok: shareOk || msOk,
-    detail: `self=${spark.spore_pathfinding_self_ms ?? "n/a"} ms, share of entity tick=${spark.spore_pathfinding_share_of_entity_tick_pct ?? "n/a"}% (spark_profile files=${report.spark_profile.files})`,
+    detail: `self=${spark.spore_pathfinding_self_ms ?? "n/a"} ms, share of entity tick=${spark.spore_pathfinding_share_of_entity_tick_pct ?? "n/a"}% (spark_profile files=${report.spark_profile?.files ?? 0})`,
   });
 
   let source: string | null = null;
