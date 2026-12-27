@@ -50,3 +50,12 @@
 ## 6. One-line summary
 
 The 2026-12-26 crash was our own `ExpPathFinderBudgetMixin` non-static `@ModifyVariable` handler at `<init>` HEAD; fixed to static, jar rebuilt (`049a5021…`) and re-applied, Stage 2 inspector now flags this rule, tests 34/34; next: restart the game and confirm no `Mixin apply for mod sporepaththrottle failed`.
+
+
+## 8. 2026-12-27 — Stage 8 world legitimacy (schema 1.6.0)
+
+- New `src/lib/nbt.ts` (gzip NBT reader) and `src/8_world_legitimacy_auditor.ts` (per-save level.dat/level.dat_old/playerdata/stats/advancements/GameRules + log signals: LAN, player commands, game-mode/time changes, command errors; world attribution via the most recent `ServerLevel[...]` line).
+- Wired into `report.ts`, `run_audit.ts` (warning per tamper-indicator save), `markdown.ts` §8; schema/tool 1.6.0 (package.json, package-lock, doctor.ts, run_audit.ts).
+- Tests `tests/world_legitimacy.test.ts` (5, synthetic NBT fixtures). `npm test` 39/39, `tsc --noEmit` exit 0.
+- On the live instance: 11A clean; 4A tamper-indicator (LAN + player command, 2026-12-21); Creative Starter Kit unknown (creative, allowCommands=1); 1A–10A clean, with `naturalRegeneration=false` reported as a gamerule anomaly on the pre-11A worlds (11A is true).
+- Methodology doc: `METHODOLOGY-LEGITIMACY.md` (how each signal is read, what would falsify a clean verdict, and what the tool cannot see).

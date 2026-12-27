@@ -14,14 +14,15 @@ import { auditSpark } from "./4_spark_auditor.ts";
 import { auditForensics } from "./5_forensics_auditor.ts";
 import { auditShaders } from "./6_shader_auditor.ts";
 import { auditGlTrace } from "./7_gl_trace_auditor.ts";
+import { auditWorldLegitimacy } from "./8_world_legitimacy_auditor.ts";
 import { renderReportMarkdown } from "./lib/markdown.ts";
 import type { AuditReport } from "./lib/report.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.5.0";
-const SCHEMA_VERSION = "1.5.0";
+const TOOL_VERSION = "1.6.0";
+const SCHEMA_VERSION = "1.6.0";
 
 interface CliOptions {
   instance: string | null;
@@ -246,6 +247,12 @@ async function main(): Promise<number> {
     );
   }
 
+  const worldLegitimacy = auditWorldLegitimacy(instanceDir);
+  for (const save of worldLegitimacy.saves) {
+    if (save.verdict === "tamper-indicator") {
+      warnings.push(`World legitimacy: ${save.save} shows tamper indicator(s): ${save.tamper_indicators.join("; ")}`);
+    }
+  }
   if (glTraceSummary.malformed_lines > 0) {
     warnings.push(`GL trace: ${glTraceSummary.malformed_lines} malformed [GL_FORENSICS] line(s) in scanned logs`);
   }
@@ -273,6 +280,7 @@ async function main(): Promise<number> {
     forensics: forensicsSummary,
     shader_pipeline: shaderSummary,
     gl_trace: glTraceSummary,
+    world_legitimacy: worldLegitimacy,
   };
 
   const jsonText = canonicalJson(report);

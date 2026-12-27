@@ -693,5 +693,51 @@ export function renderReportMarkdown(report: AuditReport): string {
   }
   lines.push("");
 
+  const wl = report.world_legitimacy;
+  lines.push(`## 8. World legitimacy & survival record`);
+  lines.push("");
+  for (const note of wl.notes) lines.push(`- Note: ${note}`);
+  if (wl.saves.length === 0) lines.push("- No saves directory / no worlds found.");
+  for (const save of wl.saves) {
+    lines.push(`### ${save.save} — verdict: **${save.verdict}**`);
+    lines.push("");
+    lines.push(
+      `- level.dat: name=${save.level_name ?? "n/a"}, hardcore=${String(save.hardcore)}, allowCommands=${String(save.allow_commands)}, GameType=${String(save.game_type)}, Difficulty=${String(save.difficulty)}, DifficultyLocked=${String(save.difficulty_locked)}, DayTime=${String(save.day_time)}, Time=${String(save.time)}, changed_since_old=${String(save.level_changed_since_old)}`,
+    );
+    if (save.player !== null) {
+      const p = save.player;
+      lines.push(
+        `- player: playerGameType=${String(p.game_type)}, health=${String(p.health)}, food=${String(p.food)}, xpLevel=${String(p.xp_level)}, xpTotal=${String(p.xp_total)}, pos=[${p.pos.join(", ")}], instabuild=${String(p.instabuild)}, mayfly=${String(p.mayfly)}, invulnerable=${String(p.invulnerable)}`,
+      );
+    }
+    if (save.stats !== null) {
+      const s = save.stats;
+      lines.push(
+        `- stats: play_h=${s.play_time_ticks === null ? "n/a" : (s.play_time_ticks / 72000).toFixed(2)}, time_since_death_h=${s.time_since_death_ticks === null ? "n/a" : (s.time_since_death_ticks / 72000).toFixed(2)}, deaths=${String(s.deaths ?? 0)}, damage_taken=${String(s.damage_taken)}, mob_kills=${String(s.mob_kills)}, killed_by=${s.killed_by.length === 0 ? "none" : s.killed_by.join(", ")}`,
+      );
+    }
+    lines.push(`- real advancements: ${save.real_advancements}; nether/end: ${save.nether_end_advancements.length === 0 ? "none" : save.nether_end_advancements.join(", ")}`);
+    if (save.gamerule_anomalies.length > 0) lines.push(`- gamerule anomalies: ${save.gamerule_anomalies.join("; ")}`);
+    if (save.tamper_indicators.length > 0) {
+      lines.push(`- tamper indicators:`);
+      for (const t of save.tamper_indicators) lines.push(`  - ${t}`);
+    }
+    lines.push("");
+  }
+  const ls = wl.log_signals;
+  lines.push(`### Log signals (all saves)`);
+  lines.push("");
+  lines.push(`- LAN sessions: ${ls.lan_sessions.length}`);
+  for (const x of ls.lan_sessions) lines.push(`  - ${x.file} ${x.timestamp} [${x.world ?? "?"}] ${x.detail}`);
+  lines.push(`- player commands: ${ls.player_commands.length}`);
+  for (const x of ls.player_commands) lines.push(`  - ${x.file} ${x.timestamp} [${x.world ?? "?"}] ${esc(x.detail)}`);
+  lines.push(`- game mode changes: ${ls.game_mode_changes.length}`);
+  for (const x of ls.game_mode_changes) lines.push(`  - ${x.file} ${x.timestamp} [${x.world ?? "?"}] ${esc(x.detail)}`);
+  lines.push(`- time changes: ${ls.time_changes.length}`);
+  for (const x of ls.time_changes) lines.push(`  - ${x.file} ${x.timestamp} [${x.world ?? "?"}] ${esc(x.detail)}`);
+  lines.push(`- command errors: ${ls.command_errors.length}`);
+  for (const x of ls.command_errors) lines.push(`  - ${x.file} ${x.timestamp} [${x.world ?? "?"}] ${esc(x.detail)}`);
+  lines.push("");
+
   return `${lines.join("\n").replace(/\n+$/, "")}\n`;
 }
