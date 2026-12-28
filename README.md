@@ -109,6 +109,7 @@ Every run writes both `<out>/audit-report.md` and `<out>/audit-report.json`; std
 
 Companion method documents:
 - `METHODOLOGY-LEGITIMACY.md` — Stage 8 world legitimacy: how each signal is read, what would falsify a clean verdict, and what the tool cannot see.
+- `METHODOLOGY-SENSORY.md` — how an offline CLI reads a live game: the seven file-mediated sensory channels (Spark `.sparkprofile` protobuf, `[RENDER_FORENSICS]`, `[GL_FORENSICS]`, logs/crashes, JVM `jcmd` thread dumps, configs/NBT saves, JAR bytecode), the eight-step closed loop (read → attribute → remediate → re-profile → hash-pin), why file mediation prevents hallucination, and the five explicit limits.
 - `METHODOLOGY-COMPOSITION.md` — the eight multi-mod composition patterns (single-context optimization, execution-exceeds-interval saturation, isolation-vs-composition scaling, shared-budget contention, main-thread synchronous I/O, silent latency attribution, chunk-border neighbor assumptions, unbounded burst execution), the verified remediation for each, and which of them the auditor detects (profile suspects + static bytecode observations). Findings are worded as evidence + environment + remediation, never as a judgment on a mod author.
 
 ### Static Mixin collision logic

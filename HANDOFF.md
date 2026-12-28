@@ -253,3 +253,8 @@ The 2026-12-26 crash was our own `ExpPathFinderBudgetMixin` non-static `@ModifyV
 
 - Added `## Mental Model: Static Leads vs. Runtime Evidence` at the top of METHODOLOGY-COMPOSITION.md: the 164-kitchen inspection analogy (structural leads from Stage 6 bytecode observations — 44 file_metadata_on_client_class, 9 setblock_with_sparse_haschunk_guards on the live pack — are hypotheses; only the .sparkprofile recording can support a cause; pairing example: `File#isFile` lead confirmed at 404 ms in `11.35.17`, removed by `ShaderPackStateMemoMixin`). CLI output (`audit-report.md/json`), src/ and README left unchanged.
 - `tsc --noEmit` exit 0, `npm test` 60/60.
+
+## 31. 2026-12-28 — METHODOLOGY-SENSORY.md published
+
+- New `METHODOLOGY-SENSORY.md` (the third methodology pillar next to COMPOSITION and LEGITIMACY): seven file-mediated sensory channels (Spark `.sparkprofile` protobuf, KubeJS `[RENDER_FORENSICS]`, gl-forensics `[GL_FORENSICS]`, logs/crash reports, JVM launch state + `--live-dump` `jcmd`, configs/NBT saves, JAR bytecode), the eight-step closed loop, why file mediation prevents hallucination (epistemic separation leads vs measurements, canonical JSON, read-only vs reversible), and five explicit limits (server-only profile lacks Render thread; mixin load order unknown statically; branch-dependent blit constants n/a; live log moving input; human is the capture device). Linked from README "Methodology notes". Kitchen analogy was already in METHODOLOGY-COMPOSITION.md (commit 5021d20).
+- `tsc --noEmit` exit 0, `npm test` 60/60.
