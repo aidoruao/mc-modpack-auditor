@@ -4,6 +4,64 @@ A deterministic, **read-only** forensic auditor for modded Minecraft instances (
 
 It never writes to the instance directory. It only reads files, inflates ZIP/JAR entries in-process for Stage 6, and runs `zipinfo`, `unzip`, and JDK `javap` against the instance's `mods/*.jar` files.
 
+## Verified impact (zero mods removed, zero settings lowered)
+
+Measured on one 1.21.1 NeoForge instance (12A ACTIVE, 164 active mods, `renderDistance 26`,
+`simulationDistance 10`, shaders off), same world and config before/after each change. Every
+number comes from a SHA-256-pinned Spark `.sparkprofile` (`--thread *`) or `[GL_FORENSICS]` /
+`[RENDER_FORENSICS]` line; the per-profile sha256 and the patch for each row are in
+[METHODOLOGY-COMPOSITION.md](METHODOLOGY-COMPOSITION.md) and the Spark profile folder of the audit
+report. Zero mods removed, zero settings lowered.
+
+| Finding (Spark profile or GL trace) | Before | After |
+|---|---:|---:|
+| Server `tickServer` (1,200 ticks) | 92.13 ms/tick (9.17 TPS) | **23.85 ms/tick (20.0 TPS)** |
+| `Immersive Seasons` `ImmersiveSeasonsEvents#onWorldTick` | 16,768 ms (32.6 % of `tickServer`) | **1,452 ms** (`getChunkBlocking` 4,592 → **476 ms**) |
+| `Spatial GUI` 3D screen extraction (`ScreenExtractor#extractIsolatedScreen`) | 3,080 ms (screen open) | **852 ms** |
+| `Whispering Spirits` look-at raycast loop (`PlayerLookAtSpiritProcedure#execute`) | 1,392 ms client / 1,284 ms server | **404 ms / 416 ms** |
+| `Hardcore True Darkness` `ShaderPackState#getRenderingPath` (per-tick `File#isFile`) | 536 ms (404 ms in `WinNTFileSystem`) | **12 ms** |
+| `GL_INVALID_OPERATION` depth-blit spam | 6,669 errors / session | **0 errors** |
+| `SpookyDoors` `SpookyDoorRenderer#getDoorLight` lightmap samples | 448 ms | **116 ms** |
+| Mods removed / render distance reduced | — | **0 mods removed; `renderDistance 26`, `simulationDistance 10` kept** |
+
+Reference patches that produced these numbers: `depth-blit-stencil-compat` (Level 3),
+`immersive-seasons-budget` (Level 1 numeric budget 10→2 / 1→0: `onWorldTick` 16,768 → 1,624 ms) followed
+by the Level 3 cardinal `hasChunk` guard in `frame-budget-compat` (1,624 → 1,452 ms; `getChunkBlocking`
+4,592 → 476 ms at profile `13.06.15`), `spore-path-throttle` (Level 3), and `frame-budget-compat`
+(Level 3, seven fail-open client mixins, `v1.6.0`).
+
+## 3-command quick audit (read-only)
+
+```bash
+node src/run_audit.ts --discover
+node src/run_audit.ts --instance "/path/to/instance" --profile "/path/to/profile.sparkprofile" --out ./reports
+node fixes-and-resolutions/apply_resolutions.ts --audit-report ./reports/audit-report.json
+```
+
+1. `--discover` lists the Minecraft instances found in the known launcher locations.
+2. The audit writes `reports/audit-report.md` and `reports/audit-report.json` without touching the
+instance (add `--include-archived` to scan archived logs, `--live-dump` for a `jcmd` thread dump).
+3. The third command is a dry-run: it prints each fix's preconditions, exact diffs and `.bak.<UTC>`
+paths; nothing is written until you pass `--apply` (and `--revert` restores it, hash-verified).
+
+## For modpack devs & server admins
+
+The tracked rules (`rules/known_patterns.json`) and patches (`fixes-and-resolutions/registry.json`)
+are **reference implementations for one instance** — Spore, Immersive Seasons, Spatial GUI,
+TurboFPS, Hardcore True Darkness are this pack's measured causes, not a fixed product. Keep your
+own rules and fixes in the git-ignored `local/` overlay so `git pull` never conflicts with them:
+
+- [`local/patterns.example.json`](local/patterns.example.json) — copy to `local/patterns.json` to add
+  your own log-spam rules, JVM flag pairs and `.sparkprofile` suspects (same-id entries override the
+  base, new ones are appended sorted; the base file is never modified).
+- [`local/registry.example.json`](local/registry.example.json) — copy to `local/registry.json` to
+  register custom fixes as a `kind: "config-tuning"` (Level 1 numeric key) or `kind: "jar-install"`
+  (Level 3 Mixin jar with sha256 and optional `requires_mods`) entry — no TypeScript, same gates
+  (dry-run, `.bak.<UTC>`, SHA-256 in `state.json`, revert).
+- [`LOCAL-CUSTOMIZATION.md`](LOCAL-CUSTOMIZATION.md) — the full veteran guide: Mixin hygiene, where to
+  go beyond the reference seven shims, measurement discipline, and the five fixed invariants.
+
+
 ## Quick start (one command)
 
 WSL2, Linux, or macOS:
@@ -282,7 +340,7 @@ fixes-and-resolutions/             mutation layer: registry.json, MANIFEST.md, a
 
 ## Verification performed
 
-- `tsc --noEmit` exits 0 (strict, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`); `npm test` runs 64 fixture tests (`tests/gl_trace.test.ts`, `tests/resolutions.test.ts`, `tests/launchers.test.ts`, `tests/spark_proto.test.ts`, `tests/new_resolutions.test.ts`, `tests/spore_mixin.test.ts`, `tests/mixin_inspector.test.ts`, `tests/world_legitimacy.test.ts`, `tests/forensics_deathbackup.test.ts`, `tests/immersive_seasons_budget.test.ts`) — Stage 7 parser/grouping, dry-run leaves files untouched, apply→revert restores bytes, same-second applies keep distinct backups, revert refuses a tampered file, a mid-run failure leaves earlier actions recorded and revertable, nothing-applicable `--apply` exits 3, stale report refuses the tuning fix, the native spark profile decoder/metrics, the entity-shader-budget / spore-path-throttle planners, Stage 8 world legitimacy, Stage 5 Death Backup 5.0 `data/deathbackup/<player>/*.txt` discovery and newest-timestamp selection (5 tests, added 2026-12-27), and the `immersive-seasons-budget` planner (6 tests, dry-run/apply/revert/refusals/premise classification), `--profile` replacing auto-discovery (2 tests), and `tests/composition_patterns.test.ts` (4 tests: rule suspects with remediation, native-profile suspect matching, javap call-site counting + class-section splitting).
+- `tsc --noEmit` exits 0 (strict, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`); `npm test` runs 64 fixture tests (`tests/gl_trace.test.ts`, `tests/resolutions.test.ts`, `tests/launchers.test.ts`, `tests/spark_proto.test.ts`, `tests/new_resolutions.test.ts`, `tests/spore_mixin.test.ts`, `tests/mixin_inspector.test.ts`, `tests/world_legitimacy.test.ts`, `tests/forensics_deathbackup.test.ts`, `tests/immersive_seasons_budget.test.ts`, `tests/composition_patterns.test.ts`, `tests/local_overlay.test.ts`) — Stage 7 parser/grouping, dry-run leaves files untouched, apply→revert restores bytes, same-second applies keep distinct backups, revert refuses a tampered file, a mid-run failure leaves earlier actions recorded and revertable, nothing-applicable `--apply` exits 3, stale report refuses the tuning fix, the native spark profile decoder/metrics, the entity-shader-budget / spore-path-throttle planners, Stage 8 world legitimacy, Stage 5 Death Backup 5.0 `data/deathbackup/<player>/*.txt` discovery and newest-timestamp selection (5 tests, added 2026-12-27), and the `immersive-seasons-budget` planner (6 tests, dry-run/apply/revert/refusals/premise classification), `--profile` replacing auto-discovery (2 tests), and `tests/composition_patterns.test.ts` (4 tests: rule suspects with remediation, native-profile suspect matching, javap call-site counting + class-section splitting).
 - Run against a frozen snapshot of a crashing instance reproduces: `MixinTransformerError` root cause (outer `MixinTransformerError`, inner `InjectionError`, failing `celestech.mixins.json:LevelRendererMixin` handler `celestech$lunaConDetalle(F)F`, preceding `@ModifyConstant conflict` with `customskyboxes.client.mixins.json:WorldRendererSkyMixin`, trigger mod `nuit`), the static `ModifyConstant floatValue=20` collision at `net.minecraft.client.renderer.LevelRenderer#renderSky` (priority 1000, effective require 1 vs 0, severity `critical`), and the JVM `zgc_generational` check.
 - Run against the live instance is read-only and exits 0; the same collision appears under `disabled_potential` when the conflicting jar is present but disabled, and `gl_invalid_operation` spam statistics are reported from `logs/latest.log`.
 - Two runs on the same frozen snapshot produce byte-identical `audit-report.json` and `audit-report.md` (compare SHA-256).
