@@ -336,6 +336,16 @@ export interface SparkProfileServerMetrics {
   spore_pathfinding_share_of_entity_tick_pct: number | null;
   spore_pathfinding_share_of_spore_self_pct: number | null;
   subsystems_under_entity_tick: SparkSubsystemEntry[];
+  immersive_seasons_on_world_tick_ms: number;
+  immersive_seasons_share_of_tick_server_pct: number | null;
+  immersive_seasons_chunk_blocking_ms: number;
+  immersive_seasons_park_ms: number;
+  flowing_fluids_fluid_tick_ms: number;
+  flowing_fluids_fluid_tick_share_of_thread_pct: number | null;
+  flowing_fluids_in_tick_server_ms: number;
+  flowing_fluids_in_tick_server_share_pct: number | null;
+  flowing_fluids_postgen_tick_ms: number;
+  flowing_fluids_connected_search_self_ms: number;
 }
 
 export interface SparkProfileRenderMetrics {
@@ -364,6 +374,8 @@ export interface SparkProfileSummary {
 const SPORE_PREFIX = "com.Harbinger.Spore.";
 const PATHFINDER_PREFIX = "net.minecraft.world.level.pathfinder.";
 const SPORE_CLIENT_PREFIX = "com.Harbinger.Spore.Client.";
+const IMMERSIVE_SEASONS_CLASS = "net.cerealcamera.immersive_seasons.ImmersiveSeasonsEvents";
+const FLOWING_FLUIDS_SEARCH_CLASS = "traben.flowing_fluids.FFFluidUtils$ConnectedPlaceSearch";
 
 const TOP_SELF_LIMIT = 20;
 const TOP_INCLUSIVE_LIMIT = 15;
@@ -473,6 +485,13 @@ interface ServerAccumulator {
   spore_pathfinding_self_ms: number;
   ticks: number;
   subsystem_self: Map<string, number>;
+  immersive_seasons_on_world_tick_ms: number;
+  immersive_seasons_chunk_blocking_ms: number;
+  immersive_seasons_park_ms: number;
+  flowing_fluids_fluid_tick_ms: number;
+  flowing_fluids_in_tick_server_ms: number;
+  flowing_fluids_postgen_tick_ms: number;
+  flowing_fluids_connected_search_self_ms: number;
 }
 
 interface RenderAccumulator {
@@ -496,6 +515,13 @@ function emptyServerAccumulator(): ServerAccumulator {
     spore_pathfinding_self_ms: 0,
     ticks: 0,
     subsystem_self: new Map<string, number>(),
+    immersive_seasons_on_world_tick_ms: 0,
+    immersive_seasons_chunk_blocking_ms: 0,
+    immersive_seasons_park_ms: 0,
+    flowing_fluids_fluid_tick_ms: 0,
+    flowing_fluids_in_tick_server_ms: 0,
+    flowing_fluids_postgen_tick_ms: 0,
+    flowing_fluids_connected_search_self_ms: 0,
   };
 }
 
@@ -519,11 +545,13 @@ function addServerThread(acc: ServerAccumulator, thread: SparkProfileThread): vo
   let tickServer = 0;
   let entityTick = 0;
   const entityTickStarts: number[] = [];
+  const tickServerStarts: number[] = [];
   for (let i = 0; i < nodes.length; i += 1) {
     const node = nodes[i];
     if (node === undefined) continue;
     if (node.method_name === "tickServer" && node.class_name === "net.minecraft.server.MinecraftServer") {
       tickServer += node.total_ms;
+      tickServerStarts.push(i);
     }
     if (node.method_name === "forEach" && node.class_name.endsWith("EntityTickList")) {
       entityTick += node.total_ms;
@@ -558,6 +586,46 @@ function addServerThread(acc: ServerAccumulator, thread: SparkProfileThread): vo
     if (sporeSet.has(i)) acc.spore_under_entity_tick_self_ms += node.self_ms;
     const group = packageGroup(node.class_name);
     acc.subsystem_self.set(group, (acc.subsystem_self.get(group) ?? 0) + node.self_ms);
+  }
+
+  // Immersive Seasons post-tick snow/freeze logic (Level-1 budget candidate): inclusive time of
+  // ImmersiveSeasonsEvents#onWorldTick; inside its subtree the synchronous chunk wait
+  // (ServerChunkCache#getChunkBlocking) and the parked time (Unsafe#park self).
+  const isStarts: number[] = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node !== undefined && node.class_name === IMMERSIVE_SEASONS_CLASS && node.method_name === "onWorldTick") {
+      isStarts.push(i);
+      acc.immersive_seasons_on_world_tick_ms += node.total_ms;
+    }
+  }
+  for (const i of subtree(nodes, isStarts)) {
+    const node = nodes[i];
+    if (node === undefined) continue;
+    if (node.class_name === "net.minecraft.server.level.ServerChunkCache" && node.method_name === "getChunkBlocking") {
+      acc.immersive_seasons_chunk_blocking_ms += node.total_ms;
+    }
+    if (node.class_name === "jdk.internal.misc.Unsafe" && node.method_name === "park") {
+      acc.immersive_seasons_park_ms += node.self_ms;
+    }
+  }
+
+  // Flowing Fluids: inclusive time of every FlowingFluid#tick node, split by whether it is inside
+  // the tickServer subtree (scheduled fluid ticks via ServerLevel#tickFluid) or outside it
+  // (chunk post-generation fluid ticks drained by MinecraftServer#waitUntilNextTick), plus the
+  // connected-place search self time.
+  const tickServerSet = subtree(nodes, tickServerStarts);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i];
+    if (node === undefined) continue;
+    if (node.class_name === "net.minecraft.world.level.material.FlowingFluid" && node.method_name === "tick") {
+      acc.flowing_fluids_fluid_tick_ms += node.total_ms;
+      if (tickServerSet.has(i)) acc.flowing_fluids_in_tick_server_ms += node.total_ms;
+      else acc.flowing_fluids_postgen_tick_ms += node.total_ms;
+    }
+    if (node.class_name === FLOWING_FLUIDS_SEARCH_CLASS && node.method_name === "addSurroundingPositions") {
+      acc.flowing_fluids_connected_search_self_ms += node.self_ms;
+    }
   }
 }
 
@@ -690,6 +758,16 @@ export function summarizeSparkProfiles(inputs: SparkProfileInput[]): SparkProfil
         spore_pathfinding_share_of_entity_tick_pct: pct(serverAcc.spore_pathfinding_self_ms, serverAcc.entity_tick_ms),
         spore_pathfinding_share_of_spore_self_pct: pct(serverAcc.spore_pathfinding_self_ms, serverAcc.spore_self_ms),
         subsystems_under_entity_tick: subsystems.slice(0, SUBSYSTEM_LIMIT),
+        immersive_seasons_on_world_tick_ms: round2(serverAcc.immersive_seasons_on_world_tick_ms),
+        immersive_seasons_share_of_tick_server_pct: pct(serverAcc.immersive_seasons_on_world_tick_ms, serverAcc.tick_server_ms),
+        immersive_seasons_chunk_blocking_ms: round2(serverAcc.immersive_seasons_chunk_blocking_ms),
+        immersive_seasons_park_ms: round2(serverAcc.immersive_seasons_park_ms),
+        flowing_fluids_fluid_tick_ms: round2(serverAcc.flowing_fluids_fluid_tick_ms),
+        flowing_fluids_fluid_tick_share_of_thread_pct: pct(serverAcc.flowing_fluids_fluid_tick_ms, serverThreadTotal),
+        flowing_fluids_in_tick_server_ms: round2(serverAcc.flowing_fluids_in_tick_server_ms),
+        flowing_fluids_in_tick_server_share_pct: pct(serverAcc.flowing_fluids_in_tick_server_ms, serverAcc.tick_server_ms),
+        flowing_fluids_postgen_tick_ms: round2(serverAcc.flowing_fluids_postgen_tick_ms),
+        flowing_fluids_connected_search_self_ms: round2(serverAcc.flowing_fluids_connected_search_self_ms),
       },
       render: {
         thread_total_ms: round2(renderThreadTotal),

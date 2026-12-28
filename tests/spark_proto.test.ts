@@ -229,6 +229,57 @@ test("summarizeSparkProfiles computes the server and render metrics", () => {
   assert.equal(serverSummary.top_self[1]?.self_ms, 30);
 });
 
+test("summarizeSparkProfiles extracts Immersive Seasons and Flowing Fluids metrics (inside vs outside tickServer)", () => {
+  // Post-order node array (children have lower indices):
+  const nodes: NodeSpec[] = [
+    // 0: Unsafe#park (self 40)
+    { className: "jdk.internal.misc.Unsafe", methodName: "park", times: [40], refs: [] },
+    // 1: ServerChunkCache#getChunkBlocking -> 0 (total 40, self 0)
+    { className: "net.minecraft.server.level.ServerChunkCache", methodName: "getChunkBlocking", times: [40], refs: [0] },
+    // 2: Level#setBlock -> 1 (total 45, self 5)
+    { className: "net.minecraft.world.level.Level", methodName: "setBlock", times: [45], refs: [1] },
+    // 3: ImmersiveSeasonsEvents#onWorldTick -> 2 (total 50, self 5)
+    { className: "net.cerealcamera.immersive_seasons.ImmersiveSeasonsEvents", methodName: "onWorldTick", times: [50], refs: [2] },
+    // 4: ConnectedPlaceSearch#addSurroundingPositions (self 6)
+    { className: "traben.flowing_fluids.FFFluidUtils$ConnectedPlaceSearch", methodName: "addSurroundingPositions", times: [6], refs: [] },
+    // 5: FlowingFluid#tick -> 4 (total 10, self 4) -- inside tickServer
+    { className: "net.minecraft.world.level.material.FlowingFluid", methodName: "tick", times: [10], refs: [4] },
+    // 6: ServerLevel#tick -> 3,5 (total 60, self 0)
+    { className: "net.minecraft.server.level.ServerLevel", methodName: "tick", times: [60], refs: [3, 5] },
+    // 7: tickServer -> 6 (total 70, self 10)
+    { className: "net.minecraft.server.MinecraftServer", methodName: "tickServer", times: [70], refs: [6] },
+    // 8: FlowingFluid#tick (self 30) -- outside tickServer (chunk post-generation)
+    { className: "net.minecraft.world.level.material.FlowingFluid", methodName: "tick", times: [30], refs: [] },
+    // 9: LevelChunk#postProcessGeneration -> 8 (total 35, self 5)
+    { className: "net.minecraft.world.level.chunk.LevelChunk", methodName: "postProcessGeneration", times: [35], refs: [8] },
+    // 10: waitUntilNextTick -> 9 (total 40, self 5)
+    { className: "net.minecraft.server.MinecraftServer", methodName: "waitUntilNextTick", times: [40], refs: [9] },
+    // 11: runServer -> 7,10 (total 110, self 0)
+    { className: "net.minecraft.server.MinecraftServer", methodName: "runServer", times: [110], refs: [7, 10] },
+  ];
+  const buf = Buffer.concat([
+    fieldBytes(1, encodeMetadata(1798420763482, 4000, 1798420824302, 10)),
+    fieldBytes(2, encodeThread("Server thread", nodes, [11])),
+    packedVarints(6, [1, 2]),
+  ]);
+  const s = summarizeSparkProfiles([{ file: "synthetic-seasons.sparkprofile", profile: decodeSparkProfile(buf) }]);
+  const server = s.metrics.server;
+  assert.equal(server.thread_total_ms, 110);
+  assert.equal(server.tick_server_ms, 70);
+  assert.equal(server.tick_server_ms_per_tick, 7);
+  assert.equal(server.immersive_seasons_on_world_tick_ms, 50);
+  assert.equal(server.immersive_seasons_share_of_tick_server_pct, 71.43);
+  assert.equal(server.immersive_seasons_chunk_blocking_ms, 40);
+  assert.equal(server.immersive_seasons_park_ms, 40);
+  assert.equal(server.flowing_fluids_fluid_tick_ms, 40);
+  assert.equal(server.flowing_fluids_fluid_tick_share_of_thread_pct, 36.36);
+  assert.equal(server.flowing_fluids_in_tick_server_ms, 10);
+  assert.equal(server.flowing_fluids_in_tick_server_share_pct, 14.29);
+  assert.equal(server.flowing_fluids_postgen_tick_ms, 30);
+  assert.equal(server.flowing_fluids_connected_search_self_ms, 6);
+  assert.deepEqual(s.notes, ['synthetic-seasons.sparkprofile: no thread named "Render thread".']);
+});
+
 test("summarizeSparkProfiles with no files reports a skipped_reason", () => {
   const s = summarizeSparkProfiles([]);
   assert.equal(s.files.length, 0);
@@ -272,6 +323,41 @@ test("auditSpark accepts a .sparkprofile passed via --profile outside the instan
   const summary = auditSpark(instance, rules, { profilePaths: [outside] });
   assert.equal(summary.spark_profile_summary.files.length, 1);
   assert.equal(summary.spark_profile_summary.files[0]?.file, "external.sparkprofile");
+});
+
+test("auditSpark --profile replaces auto-discovery so accumulated config/spark profiles are not summed", () => {
+  const rules = parseRulesJson(readFileSync(path.join(REPO, "rules", "known_patterns.json"), "utf8"));
+  const instance = makeInstance();
+  writeFileSync(path.join(instance, "config", "spark", "old.sparkprofile"), syntheticSampler());
+  const newer = path.join(instance, "config", "spark", "new.sparkprofile");
+  writeFileSync(newer, syntheticSampler());
+  const summary = auditSpark(instance, rules, { profilePaths: [newer] });
+  assert.equal(summary.spark_profile_summary.files.length, 1);
+  assert.equal(summary.spark_profile_summary.files[0]?.file, "config/spark/new.sparkprofile");
+  // one profile only: thread total 100, not 200 from summing both files
+  assert.equal(summary.spark_profile_summary.metrics.server.thread_total_ms, 100);
+  assert.equal(summary.spark_profile_summary.metrics.server.tick_server_ms, 100);
+  assert.ok(
+    summary.spark_profile_summary.notes.some((n) => n.includes("auto-discovered .sparkprofile")),
+    JSON.stringify(summary.spark_profile_summary.notes),
+  );
+});
+
+test("auditSpark --profile with a missing path records a note and skips discovery", () => {
+  const rules = parseRulesJson(readFileSync(path.join(REPO, "rules", "known_patterns.json"), "utf8"));
+  const instance = makeInstance();
+  writeFileSync(path.join(instance, "config", "spark", "old.sparkprofile"), syntheticSampler());
+  const missing = path.join(instance, "config", "spark", "does-not-exist.sparkprofile");
+  const summary = auditSpark(instance, rules, { profilePaths: [missing] });
+  assert.equal(summary.spark_profile_summary.files.length, 0);
+  assert.ok(
+    summary.spark_profile_summary.notes.some((n) => n.includes("--profile path not found")),
+    JSON.stringify(summary.spark_profile_summary.notes),
+  );
+  assert.equal(
+    summary.profiler.skipped_reason,
+    "No spark profiler JSON exports among the --profile path(s) given.",
+  );
 });
 
 test("auditSpark still scans JSON exports and a malformed .sparkprofile is a note, not a failure", () => {

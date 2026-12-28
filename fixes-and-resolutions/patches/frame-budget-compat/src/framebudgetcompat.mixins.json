@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "framebudgetcompat.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "ChunkAnimatorEmptyFastPathMixin",
+    "SpatialGuiExtractThrottleMixin",
+    "TurboCullingRecheckMixin",
+    "WhisperingSpiritsThrottleMixin",
+    "ShaderPackStateMemoMixin",
+    "SpookyDoorLightMemoMixin",
+    "ImmersiveSeasonsCardinalMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

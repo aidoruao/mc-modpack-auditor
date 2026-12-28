@@ -21,8 +21,8 @@ import type { AuditReport } from "./lib/report.ts";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(HERE, "..");
 const TOOL_NAME = "mc-modpack-auditor";
-const TOOL_VERSION = "1.6.0";
-const SCHEMA_VERSION = "1.6.0";
+const TOOL_VERSION = "1.7.1";
+const SCHEMA_VERSION = "1.7.0";
 
 interface CliOptions {
   instance: string | null;
@@ -46,7 +46,7 @@ function usage(): string {
     "  --live-dump        Locate a running Java process with `jps -l` and capture `jcmd <pid> Thread.print`",
     "  --json             Print the deterministic JSON report to stdout instead of Markdown",
     "  --out <dir>        Directory for audit-report.md / audit-report.json (default: ./reports)",
-    "  --profile <file>   Additional spark profiler export to scan (.sparkprofile protobuf or JSON, repeatable)",
+    "  --profile <file>   Spark profiler export to summarize (.sparkprofile protobuf or JSON, repeatable); when given, auto-discovery in config/spark, spark and logs is skipped",
     "  --include-archived Also scan logs/*.log.gz for KubeJS [FORENSICS] records (Stage 5) and [GL_FORENSICS] records (Stage 7)",
     "  --discover         List Minecraft instances found in the known launcher locations (CurseForge, Prism, MultiMC, PolyMC, Modrinth, GDLauncher, ATLauncher, Technic, .minecraft) and exit",
     "  --launcher-root <dir>  Extra directory to scan with --discover (repeatable)",

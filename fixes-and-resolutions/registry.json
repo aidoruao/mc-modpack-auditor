@@ -38,6 +38,25 @@
       "jar_sha256": "049a50217f7cf26b99c4bd4869091fd4b12995a7b153b3f0e81c65ff73947c7e",
       "patch_dir": "patches/spore-path-throttle",
       "tier": "level_3_bytecode_bridge"
+    },
+    {
+      "id": "immersive-seasons-budget",
+      "kind": "config-tuning",
+      "title": "Immersive Seasons per-tick chunk budget: maxChunksToProcessPerTick and minChunksToProcessPerTick",
+      "description": "Reads config/immersive_seasons.json and the spark_profile_summary server metrics (ImmersiveSeasonsEvents#onWorldTick inclusive time, its ServerChunkCache#getChunkBlocking wait and parked time). Trigger: spark onWorldTick > 3000 ms or > 10% of tickServer (live profile 2026-12-27 20:20:29: 16,768 ms = 32.6% of tickServer, 14,828 ms getChunkBlocking). Action: numeric-only per-tick budget maxChunksToProcessPerTick -> 2 and minChunksToProcessPerTick -> 0 in config/immersive_seasons.json (onWorldTick loop bound min(Queue.size(), max) and the min+1 forced chunks when haveTime() is false; bytecode offsets 53..205). Every boolean/list key (snowUnderLeaves, recalculateLoadedChunks, strictReplacement, blacklists) is premise and stays unchanged. The config is read at launch (ImmersiveSeasons.init -> Configuration.load), so a restart applies it.",
+      "module": "tuning/immersive-seasons-budget.ts",
+      "tier": "level_1_budget_step"
+    },
+    {
+      "id": "frame-budget-compat",
+      "kind": "jar-install",
+      "title": "Frame budget compat: non-destructive Level 3 client shims (ChunkAnimator fast path, Spatial GUI capture throttle, TurboCulling recheck cadence, Whispering Spirits look-at cadence, Hardcore True Darkness render-path memo, SpookyDoors door-light memo, Immersive Seasons cardinal hasChunk guard)",
+      "description": "Installs frame-budget-compat-1.0.0.jar (client Mixin mod, fail-open): (1) ChunkAnimator AnimationHandler.getAnimationData(long) returns null immediately when sectionTimeStamps is empty (no hash lookup per chunk layer); (2) Spatial GUI ScreenExtractor.extractIsolatedScreen 5-arg overload: for the same Screen object, extract on every other call (call-count gate; a 33 ms time gate never fired because one extraction takes >33 ms) with a 100 ms safety refresh; new Screen always extracts - the world keeps drawing the cached ScreenTexture; (3) TurboFPS TurboCulling.isOccluded recheck cadence 6 -> 12 frames (raycasts halved; a previously occluded entity stays hidden at most 12 frames); (4) Whispering Spirits PlayerLookAtSpiritProcedure.onPlayerTick runs every 4th player tick instead of every tick (look-at test latency up to 3 ticks); (5) Hardcore True Darkness ShaderPackState.getRenderingPath(DetectionReport) memoized for up to 1000 ms for the same report summary (cleared by invalidate()) - removes per-tick File.isFile stats on the render thread; (6) SpookyDoors SpookyDoorRenderer.getDoorLight memoized per (level, pos, state) for 4 game ticks (250 ms at 20 TPS) in a bounded map (a single slot thrashes with multiple doors) - removes 8 lightmap samples per door per frame; (7) Immersive Seasons ImmersiveSeasonsEvents.onWorldTick: @Redirect on the first ServerLevel.hasChunk(II)Z call (ordinal 0) also requires the four cardinal neighbour chunks (hasChunk(x+-1,z), hasChunk(x,z+-1)) so setBlock neighbour updates never block the server thread in ServerChunkCache#getChunkBlocking. No renderDistance, simulationDistance, entity distance, particle, spatial-gui renderScale or feature change. Preconditions: chunkanimator, spatial-gui and turbofps enabled in mods/; built jar sha256 matches registry.json.",
+      "jar_source": "patches/frame-budget-compat/build/frame-budget-compat-1.0.0.jar",
+      "jar_target_name": "frame-budget-compat-1.0.0.jar",
+      "jar_sha256": "b40929bd2d64bb89ae1dd26d97e32117bbd332dd255a0b4b075f52f96987ebf8",
+      "patch_dir": "patches/frame-budget-compat",
+      "tier": "level_3_bytecode_bridge"
     }
   ],
   "tiers": [

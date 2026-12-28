@@ -146,23 +146,34 @@ interface ProfileCandidates {
   native: string[];
 }
 
-function collectProfileFiles(instanceDir: string, rules: KnownPatterns, extraPaths: string[]): ProfileCandidates {
+function collectProfileFiles(
+  instanceDir: string,
+  rules: KnownPatterns,
+  extraPaths: string[],
+  discover: boolean,
+  notes: string[],
+): ProfileCandidates {
   const json = new Set<string>();
   const native = new Set<string>();
   const matchers = rules.profiler.filename_patterns.map(globToRegExp);
-  for (const relDir of rules.profiler.search_dirs) {
-    const dir = path.join(instanceDir, relDir);
-    if (!dirExists(dir)) continue;
-    for (const name of listDirSorted(dir)) {
-      const full = path.join(dir, name);
-      if (!fileExists(full)) continue;
-      if (isSparkProfileName(name)) native.add(full);
-      else if (matchers.some((re) => re.test(name))) json.add(full);
+  if (discover) {
+    for (const relDir of rules.profiler.search_dirs) {
+      const dir = path.join(instanceDir, relDir);
+      if (!dirExists(dir)) continue;
+      for (const name of listDirSorted(dir)) {
+        const full = path.join(dir, name);
+        if (!fileExists(full)) continue;
+        if (isSparkProfileName(name)) native.add(full);
+        else if (matchers.some((re) => re.test(name))) json.add(full);
+      }
     }
   }
   for (const extra of extraPaths) {
     const resolved = path.resolve(extra);
-    if (!fileExists(resolved)) continue;
+    if (!fileExists(resolved)) {
+      notes.push(`--profile path not found (ignored): ${extra}`);
+      continue;
+    }
     if (isSparkProfileName(resolved)) native.add(resolved);
     else if (/\.json$/i.test(resolved)) json.add(resolved);
     else if (sniffJson(resolved)) json.add(resolved);
@@ -358,10 +369,14 @@ export function auditSpark(
     });
   }
 
-  const candidates = collectProfileFiles(instanceDir, rules, options.profilePaths);
+  // Explicit --profile paths replace auto-discovery: profiles accumulate in config/spark across sessions
+  // and summing them would mix sessions (tickServer ms/tick, shares). Without --profile, all discovered
+  // profiles are summarized as before.
+  const explicitProfiles = options.profilePaths.length > 0;
+  const notes: string[] = [];
+  const candidates = collectProfileFiles(instanceDir, rules, options.profilePaths, !explicitProfiles, notes);
   const profileFiles = candidates.json;
   const nativeProfileFiles = candidates.native;
-  const notes: string[] = [];
   let nodesScanned = 0;
   const aggregated = new Map<string, ProfilerFinding>();
 
@@ -415,6 +430,14 @@ export function auditSpark(
     }
   }
   const profileSummary = summarizeSparkProfiles(nativeInputs);
+  if (explicitProfiles) {
+    nativeNotes.push(
+      "--profile given: auto-discovered .sparkprofile and JSON exports in config/spark, spark and logs were not summarized.",
+    );
+    for (const note of notes) {
+      if (note.startsWith("--profile path not found")) nativeNotes.push(note);
+    }
+  }
   if (nativeNotes.length > 0) {
     profileSummary.notes = [...profileSummary.notes, ...nativeNotes].sort();
   }
@@ -453,7 +476,9 @@ export function auditSpark(
       notes: notes.sort(),
       skipped_reason:
         profileFiles.length === 0
-          ? "No spark profiler JSON exports found (searched config/spark, spark, logs for *spark*.json / profile*.json / *.spark.json)."
+          ? explicitProfiles
+            ? "No spark profiler JSON exports among the --profile path(s) given."
+            : "No spark profiler JSON exports found (searched config/spark, spark, logs for *spark*.json / profile*.json / *.spark.json)."
           : null,
     },
     spark_profile_summary: profileSummary,

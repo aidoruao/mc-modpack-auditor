@@ -36,6 +36,16 @@ export interface FixAuditReport {
       spore_subtree_self_ms: number | null;
       spore_pathfinding_self_ms: number | null;
       spore_pathfinding_share_of_entity_tick_pct: number | null;
+      immersive_seasons_on_world_tick_ms: number | null;
+      immersive_seasons_share_of_tick_server_pct: number | null;
+      immersive_seasons_chunk_blocking_ms: number | null;
+      immersive_seasons_park_ms: number | null;
+      flowing_fluids_fluid_tick_ms: number | null;
+      flowing_fluids_fluid_tick_share_of_thread_pct: number | null;
+      flowing_fluids_in_tick_server_ms: number | null;
+      flowing_fluids_in_tick_server_share_pct: number | null;
+      flowing_fluids_postgen_tick_ms: number | null;
+      flowing_fluids_connected_search_self_ms: number | null;
     };
     render: {
       thread_total_ms: number | null;
@@ -187,6 +197,16 @@ export function loadFixAuditReport(reportPath: string): FixAuditReport {
         spore_subtree_self_ms: num(sparkServerRaw["spore_subtree_self_ms"]),
         spore_pathfinding_self_ms: num(sparkServerRaw["spore_pathfinding_self_ms"]),
         spore_pathfinding_share_of_entity_tick_pct: num(sparkServerRaw["spore_pathfinding_share_of_entity_tick_pct"]),
+        immersive_seasons_on_world_tick_ms: num(sparkServerRaw["immersive_seasons_on_world_tick_ms"]),
+        immersive_seasons_share_of_tick_server_pct: num(sparkServerRaw["immersive_seasons_share_of_tick_server_pct"]),
+        immersive_seasons_chunk_blocking_ms: num(sparkServerRaw["immersive_seasons_chunk_blocking_ms"]),
+        immersive_seasons_park_ms: num(sparkServerRaw["immersive_seasons_park_ms"]),
+        flowing_fluids_fluid_tick_ms: num(sparkServerRaw["flowing_fluids_fluid_tick_ms"]),
+        flowing_fluids_fluid_tick_share_of_thread_pct: num(sparkServerRaw["flowing_fluids_fluid_tick_share_of_thread_pct"]),
+        flowing_fluids_in_tick_server_ms: num(sparkServerRaw["flowing_fluids_in_tick_server_ms"]),
+        flowing_fluids_in_tick_server_share_pct: num(sparkServerRaw["flowing_fluids_in_tick_server_share_pct"]),
+        flowing_fluids_postgen_tick_ms: num(sparkServerRaw["flowing_fluids_postgen_tick_ms"]),
+        flowing_fluids_connected_search_self_ms: num(sparkServerRaw["flowing_fluids_connected_search_self_ms"]),
       },
       render: {
         thread_total_ms: num(sparkRenderRaw["thread_total_ms"]),

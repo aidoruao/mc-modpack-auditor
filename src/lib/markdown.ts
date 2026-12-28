@@ -291,6 +291,12 @@ export function renderReportMarkdown(report: AuditReport): string {
     lines.push(
       `| Spore pathfinding self (net.minecraft.world.level.pathfinder) | ${fmtMs(sm.spore_pathfinding_self_ms)} (${fmtPct(sm.spore_pathfinding_share_of_entity_tick_pct)} of entity tick; ${fmtPct(sm.spore_pathfinding_share_of_spore_self_pct)} of spore self) |`,
     );
+    lines.push(
+      `| Immersive Seasons onWorldTick | ${fmtMs(sm.immersive_seasons_on_world_tick_ms)} (${fmtPct(sm.immersive_seasons_share_of_tick_server_pct)} of tickServer); getChunkBlocking ${fmtMs(sm.immersive_seasons_chunk_blocking_ms)}; park ${fmtMs(sm.immersive_seasons_park_ms)} |`,
+    );
+    lines.push(
+      `| Flowing Fluids (FlowingFluid#tick) | ${fmtMs(sm.flowing_fluids_fluid_tick_ms)} total in thread (${fmtPct(sm.flowing_fluids_fluid_tick_share_of_thread_pct)} of thread); ${fmtMs(sm.flowing_fluids_in_tick_server_ms)} inside tickServer (${fmtPct(sm.flowing_fluids_in_tick_server_share_pct)} of tickServer); ${fmtMs(sm.flowing_fluids_postgen_tick_ms)} chunk post-generation (waitUntilNextTick); addSurroundingPositions self ${fmtMs(sm.flowing_fluids_connected_search_self_ms)} |`,
+    );
     lines.push("");
     lines.push(`| Render thread metric | Value |`);
     lines.push(`| --- | --- |`);

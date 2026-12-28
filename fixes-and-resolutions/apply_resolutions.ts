@@ -9,6 +9,8 @@ import { analyseShaderBudget } from "./tuning/shader-budget-tuning.ts";
 import type { ShaderBudgetAnalysis } from "./tuning/shader-budget-tuning.ts";
 import { analyseEntityShaderBudget, readTurbofpsDocument } from "./tuning/entity-shader-budget.ts";
 import type { EntityShaderBudgetAnalysis } from "./tuning/entity-shader-budget.ts";
+import { analyseImmersiveSeasonsBudget, readImmersiveSeasonsDocument } from "./tuning/immersive-seasons-budget.ts";
+import type { ImmersiveSeasonsAnalysis } from "./tuning/immersive-seasons-budget.ts";
 
 /**
  * fixes-and-resolutions CLI — the mutation layer, strictly separate from the read-only
@@ -68,7 +70,7 @@ interface FixPlan {
   applicable: boolean;
   actions: Action[];
   notes: string[];
-  analysis: ShaderBudgetAnalysis | EntityShaderBudgetAnalysis | null;
+  analysis: ShaderBudgetAnalysis | EntityShaderBudgetAnalysis | ImmersiveSeasonsAnalysis | null;
 }
 
 interface AppliedEntry {
@@ -537,6 +539,128 @@ function planEntityShaderBudget(instanceDir: string, report: FixAuditReport, fix
   };
 }
 
+function planImmersiveSeasonsBudget(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
+  const analysis = analyseImmersiveSeasonsBudget(instanceDir, report);
+  const pre: Precondition[] = [];
+  const notes: string[] = [...analysis.notes];
+  const t = analysis.triggers;
+
+  const modsDir = path.join(instanceDir, "mods");
+  const modEntries = dirExists(modsDir) ? listDirSorted(modsDir) : [];
+  const modJar = modEntries.find((n) => /^immersive_seasons[._-].*\.jar$/i.test(n));
+  const modDisabled = modEntries.find((n) => /^immersive_seasons[._-].*\.jar\.disabled$/i.test(n));
+  pre.push({
+    name: "instance: immersive_seasons jar enabled in mods/",
+    ok: modJar !== undefined,
+    detail: modJar ?? (modDisabled ? `${modDisabled} is disabled; re-enable immersive_seasons first` : "no immersive_seasons jar in mods/"),
+  });
+  pre.push({
+    name: "instance: config/immersive_seasons.json exists and parses",
+    ok: analysis.live.config_exists && analysis.live.config_parse_error === null,
+    detail: analysis.live.config_exists
+      ? analysis.live.config_parse_error === null
+        ? "config/immersive_seasons.json"
+        : `parse error: ${analysis.live.config_parse_error}`
+      : "config/immersive_seasons.json not found",
+  });
+  pre.push({
+    name: "report: spark Immersive Seasons onWorldTick > 3000 ms or > 10% of tickServer",
+    ok: t.any,
+    detail:
+      `onWorldTick=${t.spark_on_world_tick_ms ?? "n/a"} ms (> 3000: ${String(t.report_over_ms_threshold)}), ` +
+      `share=${t.spark_share_of_tick_server_pct ?? "n/a"}% (> 10: ${String(t.report_over_share_threshold)}); ` +
+      `getChunkBlocking=${t.spark_chunk_blocking_ms ?? "n/a"} ms, park=${t.spark_park_ms ?? "n/a"} ms`,
+  });
+  pre.push({
+    name: "tuning: at least one numeric-only budget proposal",
+    ok: analysis.proposals.length > 0,
+    detail:
+      analysis.proposals.length === 0
+        ? "none (current chunk budget already within the budget rule or missing data)"
+        : analysis.proposals.map((p) => `${p.key}: ${p.current} -> ${p.proposed}`).join("; "),
+  });
+
+  const configPath = path.join(instanceDir, "config", "immersive_seasons.json");
+  const doc = readImmersiveSeasonsDocument(instanceDir);
+  const edits: FileEdit[] = [];
+  if (doc.text !== null) {
+    const rawLines = doc.text.split(/\r?\n/);
+    for (const proposal of analysis.proposals) {
+      const found = findJsonNumberLine(rawLines, proposal.key, proposal.proposed);
+      if (found === null) continue;
+      if (String(found.value) !== proposal.current) continue;
+      edits.push({
+        key: proposal.key,
+        old_value: proposal.current,
+        new_value: proposal.proposed,
+        line_number: found.index + 1,
+        old_line: found.old_line,
+        new_line: found.new_line,
+      });
+    }
+  }
+  pre.push({
+    name: "instance: immersive_seasons.json line found for every proposal",
+    ok: analysis.proposals.length > 0 && edits.length === analysis.proposals.length,
+    detail: doc.text === null ? "config/immersive_seasons.json not found" : `${edits.length}/${analysis.proposals.length} line(s) located`,
+  });
+
+  let simulationOk = false;
+  let simulationDetail = "no edits to simulate";
+  if (doc.text !== null && edits.length > 0 && edits.length === analysis.proposals.length) {
+    try {
+      const candidate = applyEditsToText(doc.text, edits);
+      const before: unknown = JSON.parse(stripBom(doc.text));
+      const after: unknown = JSON.parse(candidate);
+      if (isRecord(before) && isRecord(after)) {
+        const changedKeys = new Set(edits.map((e) => e.key));
+        const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+        let ok = true;
+        const problems: string[] = [];
+        for (const key of [...keys].sort()) {
+          if (changedKeys.has(key)) {
+            const proposal = analysis.proposals.find((p) => p.key === key);
+            if (proposal !== undefined && String(after[key]) !== proposal.proposed) {
+              ok = false;
+              problems.push(`${key}=${String(after[key])} != ${proposal.proposed}`);
+            }
+          } else if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) {
+            ok = false;
+            problems.push(`${key} changed`);
+          }
+        }
+        simulationOk = ok;
+        simulationDetail = ok
+          ? `candidate JSON parses; only ${[...changedKeys].sort().join(", ")} change`
+          : `candidate JSON changed unexpected keys: ${problems.join("; ")}`;
+      } else {
+        simulationDetail = "immersive_seasons.json top-level JSON value is not an object";
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      simulationDetail = `simulated edit failed: ${message}`;
+    }
+  }
+  pre.push({
+    name: "instance: simulated edit parses and only changes the proposed numeric keys",
+    ok: simulationOk,
+    detail: simulationDetail,
+  });
+
+  const actions: Action[] = edits.length > 0 ? [{ type: "edit-lines", file: configPath, edits }] : [];
+  if (fix.description !== undefined) notes.push(fix.description);
+  return {
+    id: fix.id,
+    kind: fix.kind,
+    title: fix.title,
+    preconditions: pre,
+    applicable: pre.every((p) => p.ok),
+    actions,
+    notes,
+    analysis,
+  };
+}
+
 function planSporePathThrottle(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
   const pre: Precondition[] = [];
   const notes: string[] = [];
@@ -615,6 +739,83 @@ function planSporePathThrottle(instanceDir: string, report: FixAuditReport, fix:
   };
 }
 
+function planFrameBudgetCompat(instanceDir: string, report: FixAuditReport, fix: RegistryFix): FixPlan {
+  const pre: Precondition[] = [];
+  const notes: string[] = [];
+
+  const modsDir = path.join(instanceDir, "mods");
+  const modEntries = dirExists(modsDir) ? listDirSorted(modsDir) : [];
+  const required: Array<{ name: string; pattern: RegExp }> = [
+    { name: "ChunkAnimator", pattern: /^chunkanimator.*\.jar$/i },
+    { name: "Spatial GUI", pattern: /^spatial-gui.*\.jar$/i },
+    { name: "TurboFPS", pattern: /^turbofps.*\.jar$/i },
+  ];
+  let requiredOk = true;
+  for (const req of required) {
+    const enabled = modEntries.find((n) => req.pattern.test(n));
+    const disabled = modEntries.find((n) => n.endsWith(".disabled") && req.pattern.test(n.slice(0, -".disabled".length)));
+    const ok = enabled !== undefined;
+    if (!ok) requiredOk = false;
+    pre.push({
+      name: `instance: ${req.name} jar enabled in mods/`,
+      ok,
+      detail: enabled ?? (disabled ? `${disabled} is disabled; re-enable it first` : `no ${req.name} jar in mods/`),
+    });
+  }
+
+  let source: string | null = null;
+  let target = "";
+  let targetExisted = false;
+  let targetPre: string | null = null;
+  if (fix.jar_source !== undefined) {
+    source = path.join(HERE, fix.jar_source);
+    const exists = existsSync(source);
+    pre.push({ name: "fix: built patch jar present", ok: exists, detail: source });
+    if (exists) {
+      const actual = fileSha(source);
+      const matches = fix.jar_sha256 !== undefined && actual === fix.jar_sha256;
+      pre.push({
+        name: "fix: patch jar sha256 matches registry.json",
+        ok: matches,
+        detail: `sha256=${actual}${matches ? "" : ` registry=${fix.jar_sha256 ?? "(none)"}`}`,
+      });
+      const targetName = fix.jar_target_name ?? path.basename(source);
+      target = path.join(modsDir, targetName);
+      targetExisted = existsSync(target);
+      targetPre = targetExisted ? fileSha(target) : null;
+    }
+  } else {
+    pre.push({ name: "fix: registry jar_source", ok: false, detail: "registry entry has no jar_source" });
+  }
+
+  if (targetExisted && targetPre !== null && fix.jar_sha256 !== undefined && targetPre === fix.jar_sha256) {
+    pre.push({ name: "instance: not already installed with the same sha256", ok: false, detail: "already installed (same sha256); nothing to do" });
+  }
+
+  const actions: Action[] = [];
+  if (source !== null && target.length > 0) {
+    actions.push({ type: "copy-jar", source, target, target_existed: targetExisted, target_pre_sha256: targetPre });
+  }
+  if (fix.description !== undefined) notes.push(fix.description);
+  if (!requiredOk) notes.push("one or more required target mods are not enabled; the shim is a no-op without them.");
+  return {
+    id: fix.id,
+    kind: fix.kind,
+    title: fix.title,
+    preconditions: pre,
+    applicable: pre.every((p) => p.ok),
+    actions,
+    notes,
+    analysis: null,
+  };
+}
+
+function isImmersiveSeasonsAnalysis(
+  analysis: ShaderBudgetAnalysis | EntityShaderBudgetAnalysis | ImmersiveSeasonsAnalysis,
+): analysis is ImmersiveSeasonsAnalysis {
+  return "triggers" in analysis && "spark_on_world_tick_ms" in analysis.triggers;
+}
+
 function planAll(instanceDir: string, report: FixAuditReport, registry: Registry): FixPlan[] {
   const plans: FixPlan[] = [];
   for (const fix of registry.fixes) {
@@ -622,6 +823,8 @@ function planAll(instanceDir: string, report: FixAuditReport, registry: Registry
     else if (fix.id === "shader-budget-tuning") plans.push(planShaderBudget(instanceDir, report, fix));
     else if (fix.id === "entity-shader-budget") plans.push(planEntityShaderBudget(instanceDir, report, fix));
     else if (fix.id === "spore-path-throttle") plans.push(planSporePathThrottle(instanceDir, report, fix));
+    else if (fix.id === "immersive-seasons-budget") plans.push(planImmersiveSeasonsBudget(instanceDir, report, fix));
+    else if (fix.id === "frame-budget-compat") plans.push(planFrameBudgetCompat(instanceDir, report, fix));
     else {
       plans.push({
         id: fix.id,
@@ -681,6 +884,11 @@ function printPlan(plan: FixPlan, index: number, total: number): void {
       const off = a.render_timing.frames.shader_off;
       console.log(
         `    render timing: shader-on median fps=${on?.median_fps ?? "n/a"} (windows=${on?.windows ?? 0}), shader-off median fps=${off?.median_fps ?? "n/a"} (windows=${off?.windows ?? 0}), script versions=[${a.render_timing.script_versions.join(",")}]`,
+      );
+    } else if (isImmersiveSeasonsAnalysis(a)) {
+      const t = a.triggers;
+      console.log(
+        `    immersive-seasons-budget triggers: spark onWorldTick=${t.spark_on_world_tick_ms ?? "n/a"} ms (> 3000: ${String(t.report_over_ms_threshold)}), share=${t.spark_share_of_tick_server_pct ?? "n/a"}% of tickServer (> 10: ${String(t.report_over_share_threshold)}); getChunkBlocking=${t.spark_chunk_blocking_ms ?? "n/a"} ms, park=${t.spark_park_ms ?? "n/a"} ms`,
       );
     } else {
       const t = a.triggers;

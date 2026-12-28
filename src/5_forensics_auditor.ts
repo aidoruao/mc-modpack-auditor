@@ -132,6 +132,14 @@ function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
 }
 
+/** Order Death Backup files by their YYYYMMDDHHMMSS filename timestamp, then by relative path. */
+function deathbackupSortKey(relPath: string): string {
+  const base = relPath.slice(relPath.lastIndexOf("/") + 1);
+  const stem = base.endsWith(".txt") ? base.slice(0, -4) : base;
+  const stamp = /^\d{14}$/.test(stem) ? stem : "";
+  return `${stamp}\u0000${relPath}`;
+}
+
 interface ForensicsLine {
   timestamp: string | null;
   raw_json: string;
@@ -337,20 +345,39 @@ export function auditForensics(
       const saveDir = path.join(savesDir, saveName);
       if (!dirExists(saveDir)) continue;
 
-      // Death Backup mod writes under <world>/deathbackup (Util.getBackupFolderPath lowercases the name) as .txt files.
-      const dbDir = path.join(saveDir, "deathbackup");
+      // Death Backup 5.0 (1.21.1 NeoForge) writes under <world>/data/deathbackup/<lowercase player>/*.txt
+      // (observed live: saves/11A ACTIVE/data/deathbackup/nonobo472/20261227191751.txt on 2026-12-27).
+      // Older builds / other forks write <world>/deathbackup/*.txt. Scan both; "latest" is the
+      // backup with the greatest YYYYMMDDHHMMSS filename timestamp (files without one sort first),
+      // with the relative path as the deterministic tie-break.
       const dbFiles: string[] = [];
-      if (dirExists(dbDir)) {
-        for (const name of listDirSorted(dbDir)) {
-          if (name.endsWith(".txt") && fileExists(path.join(dbDir, name))) dbFiles.push(name);
+      const legacyDbDir = path.join(saveDir, "deathbackup");
+      if (dirExists(legacyDbDir)) {
+        for (const name of listDirSorted(legacyDbDir)) {
+          if (name.endsWith(".txt") && fileExists(path.join(legacyDbDir, name))) dbFiles.push(`deathbackup/${name}`);
         }
       }
+      const dataDbDir = path.join(saveDir, "data", "deathbackup");
+      if (dirExists(dataDbDir)) {
+        for (const playerDir of listDirSorted(dataDbDir)) {
+          const pdir = path.join(dataDbDir, playerDir);
+          if (!dirExists(pdir)) continue;
+          for (const name of listDirSorted(pdir)) {
+            if (name.endsWith(".txt") && fileExists(path.join(pdir, name))) dbFiles.push(`data/deathbackup/${playerDir}/${name}`);
+          }
+        }
+      }
+      dbFiles.sort((a, b) => {
+        const ka = deathbackupSortKey(a);
+        const kb = deathbackupSortKey(b);
+        return ka < kb ? -1 : ka > kb ? 1 : 0;
+      });
       let latestBackup: { file: string; bytes: number } | null = null;
       if (dbFiles.length > 0) {
         const lastName = dbFiles[dbFiles.length - 1];
         if (lastName !== undefined) {
-          const text = readTextFileOrNull(path.join(dbDir, lastName)) ?? "";
-          latestBackup = { file: `deathbackup/${lastName}`, bytes: byteLength(text) };
+          const text = readTextFileOrNull(path.join(saveDir, lastName)) ?? "";
+          latestBackup = { file: lastName, bytes: byteLength(text) };
         }
       }
 
@@ -415,7 +442,7 @@ export function auditForensics(
     }
   }
   if (!saves.some((s) => s.has_deathbackup)) {
-    notes.push("No deathbackup/*.txt files found in any save (Death Backup creates them on player death).");
+    notes.push("No deathbackup .txt files found in any save under deathbackup/ or data/deathbackup/<player>/ (Death Backup creates them on player death).");
   }
 
   // ---- 3. Registry dump + starter kit cross-check -------------------------

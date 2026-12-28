@@ -1,0 +1,26 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="framebudgetcompat"
+version="1.6.0"
+displayName="Frame Budget Compat"
+description='''Non-destructive Level 3 frame-budget shims (client): (1) ChunkAnimator getAnimationData returns null immediately when the section-animation map is empty; (2) Spatial GUI re-extracts the 2D Screen texture at most every 33 ms instead of every frame (first frame of a screen and screen changes always extract); (3) TurboFPS TurboCulling occlusion recheck every 12 frames instead of 6; (4) Whispering Spirits PlayerLookAtSpiritProcedure.onPlayerTick runs every 4th player tick instead of every tick; (5) Hardcore True Darkness ShaderPackState.getRenderingPath memoized for up to 1000 ms (cleared by invalidate()); (6) SpookyDoors SpookyDoorRenderer.getDoorLight memoized per (pos, state) for 4 game ticks (250 ms at 20 TPS) in a bounded map (multiple doors); (7) Immersive Seasons onWorldTick: the centre hasChunk check also requires the four cardinal neighbour chunks (prevents setBlock neighbour updates blocking in getChunkBlocking). No feature, distance, resolution or setting is changed.'''
+
+[[dependencies.framebudgetcompat]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.0,)"
+    ordering="NONE"
+    side="CLIENT"
+
+[[dependencies.framebudgetcompat]]
+    modId="minecraft"
+    type="required"
+    versionRange="[1.21.1]"
+    ordering="NONE"
+    side="CLIENT"
+
+[[mixins]]
+config="framebudgetcompat.mixins.json"

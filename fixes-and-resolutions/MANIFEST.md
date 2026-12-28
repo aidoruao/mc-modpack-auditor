@@ -220,6 +220,58 @@ presentation = `hud`, `sharpness`, `upscaleMode`).
   + `WalkNodeEvaluator#checkNeighbourBlocks` etc. inside the Spore subtree); the built jar's
   SHA-256 matches `registry.json`.
 
+## Fix 5 — `immersive-seasons-budget` (config-tuning, Level 1, added 2026-12-27)
+
+**Evidence (FETCHED).** `config/spark/profile-2026-12-27_20.20.29.sparkprofile` (3,730,913 B,
+sha256 `9473ab726165c39eff57e7543050b54cc41f4ad6e1d609f2bd9da70323e92d02`; 60,820 ms wall, 558 ticks,
+Server thread only, sha256 in the 12-27 report folder). Server thread: tickServer 51,408 ms =
+92.13 ms/tick. `net.cerealcamera.immersive_seasons.ImmersiveSeasonsEvents#onWorldTick` **16,768 ms
+= 32.6 % of tickServer** — the largest subtree. Inside: `Logic#processChunk` 16,688 →
+`Logic#checkAndUpdateBlock` 16,616 → `forceSnowAndFreeze` 10,596 + `snowAndFreeze` 4,516 + `melt`
+568 → `Utils#setBlock` (flags 3) → `Level#setBlock` 15,228 → `markAndNotifyBlock` 15,104 →
+`updateNeighborsAt` 14,916 → `CollectingNeighborUpdater` → `Level#getBlockState` 15,008 →
+`ServerChunkCache#getChunk` 14,876 → `getChunkBlocking` **14,828 ms** → `Unsafe#park` **12,980 ms
+self**. Immersive Seasons' own class self time is 180 ms.
+
+**Bytecode (javap of `immersive_seasons-neoforge-3.0.9-1.21.1.jar`, `ImmersiveSeasonsEvents.onWorldTick`).**
+The guard calls `ServerLevel.hasChunk(x,z)` for the chunk and the four **diagonal** corners only
+(offsets 82, 101, 120, 139, 158: `(cx,cz)`, `(cx-1,cz-1)`, `(cx+1,cz-1)`, `(cx-1,cz+1)`,
+`(cx+1,cz+1)`); the four **cardinal** neighbours are unchecked. `Utils.setBlock` calls
+`LevelWriter.setBlock(pos, state, 3, 1)` (flag 3 = UPDATE_NEIGHBORS | UPDATE_CLIENTS), so a
+chunk-edge `setBlock` neighbour update reads the cardinal neighbour chunk; `Level.getChunk(x,z,FULL,true)`
+then blocks in `getChunkBlocking` when that chunk is not FULL. Loop (offsets 53–205):
+`for (i < min(Queue.size(), maxChunksToProcessPerTick)) { pop; if hasChunk… processChunk; if
+(!server.haveTime() && i >= minChunksToProcessPerTick) break; else Queue.add(pos,false); i-- }`.
+Defaults (`ConfigurationData.<init>`): `minChunksToProcessPerTick=1`, `maxChunksToProcessPerTick=10`;
+the config is read at launch (`ImmersiveSeasons.init → Configuration.load`).
+
+**Module.** `tuning/immersive-seasons-budget.ts` (`analyseImmersiveSeasonsBudget`,
+`readImmersiveSeasonsDocument`, `classifyImmersiveSeasonsKeys`). Trigger from the report:
+`spark_profile_summary.metrics.server.immersive_seasons_on_world_tick_ms > 3000` OR
+`immersive_seasons_share_of_tick_server_pct > 10`. Proposals (numeric only):
+`maxChunksToProcessPerTick` → 2 (from > 2), `minChunksToProcessPerTick` → 0 (from > 0). Every
+boolean/list key (`snowUnderLeaves`, `recalculateLoadedChunks`, `strictReplacement`,
+`isBiomeBlacklist`, `biomeBlacklist`, `isBlockBlacklist`, `blockBlacklist`) is classified premise
+and never changed.
+
+**Planner preconditions.** immersive_seasons jar enabled in `mods/`; `config/immersive_seasons.json`
+exists and parses; report trigger true; ≥ 1 proposal; every proposal line located (`findJsonNumberLine`);
+simulated edit parses and changes only the proposed numeric keys.
+
+**Applied 2026-12-28T01:32:23Z.** `config/immersive_seasons.json` lines 3 and 2:
+`maxChunksToProcessPerTick` 10 → 2, `minChunksToProcessPerTick` 1 → 0. Backup
+`config/immersive_seasons.json.bak.20261228T013223Z` (pre
+`f3bf4616a9ab831c861f08178d9144821b5d19fc0d147b596930dec3d5ed9bae`, post
+`a6f654916179c8e8367ff6649c4a62389cce164509f7fafae4cc265c1619f8c0`); `state.json.applied` 8
+entries. Takes effect on next launch. Post-apply dry-run on the same report: 0 applicable,
+5 refused (budget already at 2/0). Expected effect from the loop bound: while overloaded 1
+chunk/tick instead of 2 (≈ half of the 16,768 ms); when on time capped at 2/tick instead of 10.
+
+**Not done (next tier).** If `getChunkBlocking` persists after the budget change, a Level 3 shim
+adding the four missing cardinal `hasChunk` checks (redirect `ServerLevel.hasChunk` ordinal 0 in
+`ImmersiveSeasonsEvents.onWorldTick`) would remove the synchronous chunk load instead of
+throttling it. Not authored.
+
 ## CLI contract (`apply_resolutions.ts`)
 
 ```
@@ -313,3 +365,67 @@ shader-on frame cost (after_level gap) — a future sensor/resolver would need i
   Minecraft yet. Watch `logs/latest.log` for `spore-path-throttle: clamping ExpPathFinder
   maxVisitedNodes X -> 512` (first clamp) and absence of `Mixin apply for mod sporepaththrottle
   failed`.
+
+## Verification — 2026-12-27 session (Phase 1 audit + Phase 2 dry-run only; no mutation)
+
+- **Report input:** `/mnt/c/Users/Aidor/Downloads/codewhale reports 12-27-26 to (to be completed)/audit-report.json` (schema 1.6.0, run 2026-12-27 ~20:07 EST, `--include-archived`).
+- **Dry-run result:** `0 applicable, 4 refused` — `depth-blit-stencil-compat` (report `gl_errors.total=0`; jar already installed, sha matches), `shader-budget-tuning` (iris `enableShaders=false`; no numeric proposal), `entity-shader-budget` (iris `enableShaders=false`; no proposal at the floor 16/12), `spore-path-throttle` (report has no spark profile → spore self 0 ms; jar already installed, sha `049a5021…`). **Nothing was applied; `state.json` unchanged (7 applied, history 0).** Full output: `dry-run-resolutions.txt` in the report folder.
+- **No new resolver authored.** Phase 1 did not prove an unmitigated first-cause FPS bottleneck with 12A profiler evidence (no `.sparkprofile` of 12A; focused-play steady median 55.9 fps, shaders OFF; only the new-world chunk-generation join phase shows 6.9 fps / 47 s `Can't keep up!`), and the one proven hazard — the 11A login death from `weightmod-1.0.0.jar` — was already removed by the owner at 19:20:27 and is absent from 12A. That mod is not a budget/config knob of the pack and the rules forbid removal/disable resolutions; the forensic verdict and counterfactual are recorded in the report folder (`forensics/11a-death-forensics.md`) rather than in this layer.
+- **Auditor-side change only:** Stage 5 now finds Death Backup 5.0 files under `saves/<world>/data/deathbackup/<player>/*.txt` as well as the legacy `deathbackup/*.txt` (`src/5_forensics_auditor.ts`; 3 new tests in `tests/forensics_deathbackup.test.ts`; `npm test` 44/44, `tsc --noEmit` exit 0). No resolver, registry entry, or state entry was added or changed; only this MANIFEST.md was edited to record the dry-run.
+
+## Verification — 2026-12-27 second pass (Spark profile 20:20:29, `immersive-seasons-budget`, schema 1.7.0)
+
+- **Auditor change:** `src/lib/spark_proto.ts` `SparkProfileServerMetrics` adds
+  `immersive_seasons_on_world_tick_ms`, `immersive_seasons_share_of_tick_server_pct`,
+  `immersive_seasons_chunk_blocking_ms`, `immersive_seasons_park_ms`, `flowing_fluids_fluid_tick_ms`,
+  `flowing_fluids_fluid_tick_share_of_thread_pct`, `flowing_fluids_in_tick_server_ms`,
+  `flowing_fluids_in_tick_server_share_pct`, `flowing_fluids_postgen_tick_ms`,
+  `flowing_fluids_connected_search_self_ms`; `markdown.ts`
+  §4 renders two new rows; `lib/audit_report.ts` reads them. Tool/schema **1.7.0**
+  (`run_audit.ts`, `package.json`, `package-lock.json`, `scripts/doctor.ts`).
+- `tsc --noEmit` exit 0; `npm test` **51/51** (`tests/spark_proto.test.ts` +1 extraction test; `tests/immersive_seasons_budget.test.ts` 6 tests:
+  dry-run diff, apply→revert, refusal below threshold, refusal with no spark profile, refusal with
+  missing/disabled jar, premise/budget classification).
+- Dry-run on the report with the spark profile (before authoring): 0 applicable, 4 refused
+  (`dry-run-resolutions-with-profile.txt` in the 12-27 report folder). After authoring:
+  **1 applicable, 4 refused** — `immersive-seasons-budget` `maxChunksToProcessPerTick: 10 -> 2`,
+  `minChunksToProcessPerTick: 1 -> 0`; 11 keys classified (premise 7, budget 4; changed 2).
+- **Applied:** `config/immersive_seasons.json` edited (lines 3 and 2), backup
+  `.bak.20261228T013223Z`, pre `f3bf4616…`, post `a6f65491…`, `state.json.applied` 8; the four
+  other fixes refused. Post-apply dry-run: 0 applicable, 5 refused.
+- Flowing Fluids correction (review fix): `FlowingFluid#tick` 13,676 ms total in the sampled thread (22.79 % of thread). Inside tickServer 6,800 ms (13.23 % of tickServer): 5,908 ms scheduled `tickFluid` + 892 ms post-gen fluid ticks run nested in the Immersive Seasons `getChunkBlocking` wait. Outside tickServer: 6,876 ms in `waitUntilNextTick` chunk post-generation. (An earlier draft mislabelled 13,676 ms as 26.6 % of tickServer.)
+- Not verified: the effect in game (config is read at launch — the game was running at apply
+  time; a restart + focused `/spark profiler start --timeout 60 --save-to-file --thread *` is
+  needed to compare `ImmersiveSeasonsEvents#onWorldTick` 16,768 ms / `getChunkBlocking`
+  14,828 ms / `FlowingFluid#tick` 13,676 ms / tickServer 92.13 ms/tick). The Render thread was
+  not in the 20:20:29 profile (ThreadDumper SPECIFIC id 197 = Server thread), so GPU wait /
+  CPU entity rendering / Connector remain unattributed for 12A.
+
+## Verification — 2026-12-27 second pass (Spark profile 20:59:39, dry-run only; no mutation)
+
+- **Report input:** `audit-report.json` built with `--profile profile-2026-12-27_20.59.39.sparkprofile` (tool 1.7.1, schema 1.7.0). `--profile` now replaces auto-discovery in `src/4_spark_auditor.ts` (was summing the 20:20:29 + 20:59:39 profiles); `tests/spark_proto.test.ts` +2 (53/53), `tsc --noEmit` exit 0.
+- **Dry-run:** `apply_resolutions.ts --audit-report "<report>/audit-report.json" --dry-run` → **0 applicable, 5 refused** (`dry-run-resolutions-20.59.39.txt`): depth-blit (GL 0), shader-budget (enableShaders=false), entity-shader (enableShaders=false), spore-path-throttle (spore pathfinding 808 ms = 3.86 % of entity tick, below 10 %/3000 ms), immersive-seasons-budget (onWorldTick 1,624 ms = 2.92 % of tickServer, below 3000 ms/10 %; budget already 2/0 — the applied Level 1 fix is confirmed effective). **Nothing applied; `state.json` unchanged (8 applied, 0 history).**
+- **No new resolver authored:** the 20:59:39 profile (Server + Render thread) does not show a single unmitigated first-cause bottleneck. Server: entity tick 20,952 ms (37.68 %, 28.24 ms/tick, 27 entities), Flowing Fluids 11,940 (21.47 %, 16.09 ms/tick — FFAutoPerformance already SLOW_9 max, `waterTickDelay` overwritten by the preset), chunk tick 8,252 (14.84 %), player tick 5,588 (10.05 %: Whispering Spirits 1,848, Waves 1,668), level post 4,516 (8.12 %: Serene Seasons 1,952, Immersive Seasons 1,624). Render thread 60,000 ms: tick 27,748 (46.25 %), render 28,736 (47.89 %) — no single item > ~5 % (Whispering Spirits 2,948 = 4.91 %; Punchy 2,416; Starlight 2,408; TurboCulling rayClear 2,324 (bounded 150/frame); Sodium setupRender 4,120; celestech sky ~1,012).
+- **Next round candidates (not authored):** Level 3 Whispering Spirits throttle shim (bytecode: `PlayerLookAtSpiritProcedure#execute` loop `i<100` per player tick with 42 `Level.clip` call sites, of which 3/9/15/24 execute per iteration — hit jumps at offset 2744, `nextInt(0,2)` branches are mutually exclusive; 2,948 inclusive client + 1,848 server ms; no config); Waves numeric budgets (`waveSpawnFrequency` 20, `waveFindNearestShoreIterations` 4; 1,668 ms); Serene Seasons random-update (1,948 ms); and an owner decision on `renderDistance` 26 / `simulationDistance` 10. Need a stationary 60 s profile (`--thread *`) first — the 20:59:39 capture is a flying/chunk-streaming window (18.4 fps average, rising 7→32).
+
+## Verification — 2026-12-28 02:44:54 stationary profile (dry-run only; no mutation)
+
+- **Report input:** `audit-report.json` built with `--profile profile-2026-12-28_02.44.54.sparkprofile` (6,914,315 B, sha256 `eb22478c…432a`; 1,200 ticks; 51 threads; 20.0 TPS).
+- **Dry-run:** `apply_resolutions.ts --audit-report … --dry-run` → **0 applicable, 5 refused** (`dry-run-resolutions-02.44.54.txt`): depth-blit (GL 0), shader-budget / entity-shader (enableShaders=false), spore-path-throttle (spore pathfinding 92 ms = 0.79 % of entity tick), immersive-seasons-budget (onWorldTick 808 ms = 2.82 %, chunk blocking 472 — below 3000 ms / 10 %; budget at 2/0). Nothing applied; `state.json` unchanged (8 applied / 0 history).
+- **No new resolver authored:** server is at 20 TPS (23.85 ms/tick; FlowingFluid#tick 196 ms, entity tick 9.65 ms/tick); client frame 19.5 ms (51 fps) is distributed over ~15 items, largest celestech star field 1.01 ms/frame (5.2 % of thread) → no single unmitigated first-cause bottleneck. The 25–40 fps windows (02:43:58–02:44:18) coincide with a GUI screen being open (spatialGUI ScreenExtractor#extractIsolatedScreen 2,560 ms, window 1 only; AdvancementTree loaded 351 advancements at 02:44:08; after_level gap 15.6/28.4 ms vs 9.5–12.3 ms).
+- **Next candidates (not authored):** screen-open path (`config/spatial-gui.json5` `renderScalePercent: 100`); Level 3 celestech star-field throttle (no config knob); TurboCulling rayClear bounded; SpookyDoors renderDoors 1,932 ms; Whispering Spirits 1,276 client + 1,284 server.
+
+## Fix 6 — `frame-budget-compat` (jar-install, Level 3 bytecode bridge, 2026-12-28)
+
+- **Jar:** `patches/frame-budget-compat/build/frame-budget-compat-1.0.0.jar`, sha256 `99f6cf057680fbdfe4b195f73701aa89e33ae6328b0f6ec5b2008cd6544ec6d3`; sources `src/framebudgetcompat/mixin/{SpatialGuiExtractThrottleMixin,ChunkAnimatorEmptyFastPathMixin,TurboCullingRecheckMixin}.java`.
+- **Preconditions (planner `planFrameBudgetCompat`):** `chunkanimator*`, `spatial-gui*`, `turbofps*` jars enabled in `mods/`; built jar present; sha matches registry; not already installed with same sha.
+- **Applied 2026-12-28T~03:1x:** added `mods/frame-budget-compat-1.0.0.jar` (new file), state.json applied 9; dry-run after: 0 applicable / 6 refused.
+- **Stage 1 forensics:** `forensics/level3-non-destructive-targets.md` in the report folder. Celestech star dome and SpookyDoors static-door rendering were **not** implemented: no safe, behaviour-identical small hook (immediate-mode / no cache state) — they are reported as the remaining levers.
+- **Tests:** `tests/frame_budget_compat.test.ts` (3), `npm test` 56/56, `tsc --noEmit` exit 0.
+- **Verification:** jar not yet loaded by Minecraft; check latest.log on next launch for no `Mixin apply for mod framebudgetcompat failed`, then a 60 s `--thread *` profile.
+
+## Fix 6 update — frame-budget-compat v1.2.0 (2026-12-28 11:14)
+
+- Jar rebuilt: sha256 `b128d34a9e9848722163fa498af55ddaed3bb3f2508894cc1b7c804b6484f228`; adds `ShaderPackStateMemoMixin` (memo `getRenderingPath(DetectionReport)` 1000 ms per report summary; `invalidate()` clears; fail-open). Applied over v1.1.0 (`9041f880…`), backup `frame-budget-compat-1.0.0.jar.bak.20261228T161412Z`; state.json 11 applied.
+- SpookyDoors static-VBO cache: **not implemented** — `SpookyDoorRenderer` keeps no vertex buffer or per-door progress; a cache would be a replacement renderer. Documented as a structural lever with the celestech star dome.
+- Verified: `tsc --noEmit` exit 0, `npm test` 56/56, dry-run 1 applicable → applied. Not loaded in game yet.
