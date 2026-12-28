@@ -71,63 +71,144 @@
   },
   "jvm": {
     "required_pairs": [
-      ["-XX:+UseZGC", "-XX:+ZGenerational"]
+      [
+        "-XX:+UseZGC",
+        "-XX:+ZGenerational"
+      ]
     ]
   },
   "mixin": {
-    "collision_annotations": ["ModifyConstant", "Redirect"],
+    "collision_annotations": [
+      "ModifyConstant",
+      "Redirect"
+    ],
     "injector_annotation_prefix": "org.spongepowered.asm.mixin.injection.",
     "default_require": 1,
     "default_priority": 1000
   },
   "profiler": {
-    "search_dirs": ["config/spark", "spark", "logs"],
-    "filename_patterns": ["*spark*.json", "profile*.json", "*.spark.json"],
+    "search_dirs": [
+      "config/spark",
+      "spark",
+      "logs"
+    ],
+    "filename_patterns": [
+      "*spark*.json",
+      "profile*.json",
+      "*.spark.json"
+    ],
     "suspects": [
       {
         "id": "fill_in_stack_trace",
         "label": "Throwable.fillInStackTrace in a hot path (per-frame reflection / exception construction)",
-        "patterns": ["fillInStackTrace"]
+        "patterns": [
+          "fillInStackTrace"
+        ]
       },
       {
         "id": "gl_get_integerv",
         "label": "Blocking OpenGL state query (glGetIntegerv / glGetFloatv / glReadPixels / glFinish)",
-        "patterns": ["glGetIntegerv", "glGetFloatv", "glGetBooleanv", "glReadPixels", "glFinish"]
+        "patterns": [
+          "glGetIntegerv",
+          "glGetFloatv",
+          "glGetBooleanv",
+          "glReadPixels",
+          "glFinish"
+        ]
       },
       {
         "id": "entity_tick",
         "label": "Heavy entity tick (entity / living entity / mob tick)",
-        "patterns": ["net.minecraft.world.entity.Entity.tick", "LivingEntity.tick", "Mob.tick"]
+        "patterns": [
+          "net.minecraft.world.entity.Entity.tick",
+          "LivingEntity.tick",
+          "Mob.tick"
+        ]
       },
       {
         "id": "block_entity_tick",
         "label": "Heavy block-entity tick",
-        "patterns": ["BlockEntity.tick", "BlockEntityTicker", "tickBlockEntities"]
+        "patterns": [
+          "BlockEntity.tick",
+          "BlockEntityTicker",
+          "tickBlockEntities"
+        ]
       },
       {
         "id": "entity_retrieval",
         "label": "Repeated entity retrieval / AABB scans",
-        "patterns": ["getEntities", "getEntitiesOfClass", "getNearestPlayer"]
+        "patterns": [
+          "getEntities",
+          "getEntitiesOfClass",
+          "getNearestPlayer"
+        ]
       },
       {
         "id": "render_compute_face_normal",
         "label": "Iris NormalHelper.computeFaceNormal in the entity render path (per-quad face normal recompute)",
-        "patterns": ["NormalHelper#computeFaceNormal", "NormalHelper.computeFaceNormal"]
+        "patterns": [
+          "NormalHelper#computeFaceNormal",
+          "NormalHelper.computeFaceNormal"
+        ]
       },
       {
         "id": "gpu_client_wait_sync",
         "label": "GPU sync wait in the Render thread (GL32C.nglClientWaitSync — frame is GPU-bound)",
-        "patterns": ["GL32C#nglClientWaitSync", "GL32C.nglClientWaitSync"]
+        "patterns": [
+          "GL32C#nglClientWaitSync",
+          "GL32C.nglClientWaitSync"
+        ]
       },
       {
         "id": "pathfinding_get_block_state",
         "label": "PathfindingContext.getBlockState in the entity tick path (pathfinder block-state lookups)",
-        "patterns": ["PathfindingContext#getBlockState", "PathfindingContext.getBlockState"]
+        "patterns": [
+          "PathfindingContext#getBlockState",
+          "PathfindingContext.getBlockState"
+        ]
       },
       {
         "id": "pathfinding_check_neighbour_blocks",
         "label": "WalkNodeEvaluator.checkNeighbourBlocks in the entity tick path (pathfinder neighbour sweep)",
-        "patterns": ["WalkNodeEvaluator#checkNeighbourBlocks", "WalkNodeEvaluator.checkNeighbourBlocks"]
+        "patterns": [
+          "WalkNodeEvaluator#checkNeighbourBlocks",
+          "WalkNodeEvaluator.checkNeighbourBlocks"
+        ]
+      },
+      {
+        "id": "render_thread_filesystem_stat",
+        "label": "Filesystem metadata check on a hot thread (File#isFile / WinNTFileSystem#getBooleanAttributes0): a synchronous stat per call — memoize the result with a short TTL or invalidate on an event instead of re-checking every call",
+        "patterns": [
+          "WinNTFileSystem#getBooleanAttributes0",
+          "File#isFile",
+          "Files.isRegularFile"
+        ],
+        "remediation": "Cache the file-derived value (path, exists, size) and refresh on a config-change event or every N ticks/seconds; e.g. ShaderPackStateMemoMixin in fixes-and-resolutions/patches/frame-budget-compat."
+      },
+      {
+        "id": "chunk_border_get_chunk_blocking",
+        "label": "Synchronous chunk load (ServerChunkCache#getChunkBlocking) on the server thread: a block update or lookup reached a chunk that is not loaded — guard with hasChunk for the centre and all four cardinal neighbours before setBlock/getBlockState",
+        "patterns": [
+          "getChunkBlocking"
+        ],
+        "remediation": "Defer the work (re-queue) while any of (cx±1, cz), (cx, cz±1) is not loaded; e.g. ImmersiveSeasonsCardinalMixin in fixes-and-resolutions/patches/frame-budget-compat."
+      },
+      {
+        "id": "fluid_tick_burst",
+        "label": "Fluid tick burst (FlowingFluid#tick): re-scheduling delays (e.g. SLOW_9 waterTickDelay 20) space updates but do not cap the number of fluid blocks ticked per server tick — add a per-tick fluid budget if MSPT spikes occur during large cascades",
+        "patterns": [
+          "FlowingFluid#tick",
+          "FFFluidUtils#ConnectedPlaceSearch"
+        ],
+        "remediation": "Cap the number of fluid ticks per server tick (a governor) or reduce the spread source; the mod's own auto-performance is a delay only, not a count cap."
+      },
+      {
+        "id": "screen_extractor_re_extract",
+        "label": "Screen extraction re-runs every frame (ScreenExtractor#extractIsolatedScreen): extraction duration can exceed the frame interval, so a time-based gate may not fire — prefer call-count gating or dirty-flag capture",
+        "patterns": [
+          "extractIsolatedScreen"
+        ],
+        "remediation": "Extract on a call-count / dirty flag (every other call, or on input change) while the cached texture keeps drawing; e.g. SpatialGuiExtractThrottleMixin in fixes-and-resolutions/patches/frame-budget-compat."
       }
     ]
   }

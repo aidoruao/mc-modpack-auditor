@@ -254,6 +254,7 @@ export function renderReportMarkdown(report: AuditReport): string {
   for (const note of spark.profiler.notes) lines.push(`- Note: ${note}`);
   for (const f of spark.profiler.findings) {
     lines.push(`- \`${f.suspect_id}\`: ${f.label} — matches=${f.matches}, total_time=${f.total_time === null ? "n/a" : String(f.total_time)}`);
+    if (f.remediation !== undefined) lines.push(`  - pattern: ${f.remediation}`);
     for (const n of f.top_nodes) {
       lines.push(`  - \`${n.node}\` time=${n.time === null ? "n/a" : String(n.time)} at \`${n.path}\``);
     }
@@ -319,6 +320,15 @@ export function renderReportMarkdown(report: AuditReport): string {
       lines.push(`- \`${r.label}\`: inclusive ${String(r.inclusive_ms)} ms, self ${String(r.self_ms)} ms`);
     }
     lines.push("");
+    if (sps.suspect_findings.length > 0) {
+      lines.push(`#### Profile pattern observations (rules/known_patterns.json profiler.suspects)`);
+      lines.push("");
+      for (const f of sps.suspect_findings) {
+        lines.push(`- \`${f.suspect_id}\`: ${f.label} — matches=${f.matches}, total=${String(f.total_ms)} ms; top: ${f.top_nodes.map((n) => `\`${n.node}\` ${n.ms} ms`).join(", ")}`);
+        if (f.remediation !== undefined) lines.push(`  - pattern: ${f.remediation}`);
+      }
+      lines.push("");
+    }
     lines.push(`#### Top self-time nodes`);
     lines.push("");
     for (const file of sps.files) {
@@ -622,6 +632,12 @@ export function renderReportMarkdown(report: AuditReport): string {
     lines.push(
       `  - \`${call.jar}\` \`${call.class}#${call.method}\` @${call.bytecode_offset} [${call.kind}] mask=${call.mask_name ?? "?"} (${call.mask_constant ?? "?"})`,
     );
+  }
+  lines.push(`- Composition-pattern bytecode observations (leads, not measurements): ${hooks.bytecode_observations.length}`);
+  for (const obs of hooks.bytecode_observations) {
+    lines.push(`  - [${obs.id}] \`${obs.jar}\` \`${obs.class}\` — ${obs.label}`);
+    lines.push(`    - evidence: ${obs.evidence}`);
+    lines.push(`    - pattern: ${obs.remediation}`);
   }
   for (const err of hooks.javap_errors) lines.push(`- javap error: ${err}`);
   for (const err of hooks.scan_errors) lines.push(`- scan error: ${err}`);

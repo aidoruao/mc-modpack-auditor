@@ -160,6 +160,16 @@ export interface NestedJarScan {
   blit_classes: string[];
 }
 
+export interface BytecodeObservation {
+  id: "file_metadata_on_client_class" | "setblock_with_sparse_haschunk_guards";
+  label: string;
+  jar: string;
+  disabled: boolean;
+  class: string;
+  evidence: string;
+  remediation: string;
+}
+
 export interface RenderHooksSummary {
   tokens: string[];
   mods_dir_exists: boolean;
@@ -171,6 +181,7 @@ export interface RenderHooksSummary {
   nested_jars_skipped: Array<{ jar: string; bytes: number }>;
   gl_blit_calls: GlBlitCall[];
   depth_blit_candidates: GlBlitCall[];
+  bytecode_observations: BytecodeObservation[];
   javap_errors: string[];
   scan_errors: string[];
 }
@@ -1191,6 +1202,45 @@ function parseJavapBlitCalls(stdout: string, jarName: string): GlBlitCall[] {
   return calls;
 }
 
+const FILE_METADATA_METHODS: ReadonlyArray<string> = ["isFile", "lastModified", "length"];
+
+/** True when the class name looks like client-side code (a heuristic, stated as such in the observation). */
+function looksLikeClientClass(className: string): boolean {
+  const dotted = className.replace(/\//g, ".");
+  return /(?:^|\.)client(?:\.|$)/i.test(dotted) || /(?:Renderer|Render|Screen|Gui|Hud|Shader|Sky|Weather|Config)/.test(dotted);
+}
+
+/** Count javap -p -c call sites (`invoke* ... Name.method:`) to a method name (simple name match). */
+export function countJavapInvocations(stdout: string, methodName: string): number {
+  let count = 0;
+  const re = new RegExp(`\\binvoke\\w+\\s+\\S+\\s+//\\s+(?:Interface)?Method\\s+[\\w$/\\.]+\\.${methodName}:`, "g");
+  for (const line of stdout.split(/\r?\n/)) {
+    re.lastIndex = 0;
+    if (re.test(line)) count += 1;
+  }
+  return count;
+}
+
+/** Split `javap -p -c` output into per-class bodies (`public class X ...` header lines). */
+export function splitJavapClassSections(stdout: string): Array<{ className: string; body: string }> {
+  const sections: Array<{ className: string; body: string }> = [];
+  let current: { className: string; lines: string[] } | null = null;
+  const headerRe = /^(?:public |protected |private |abstract |final |static |strictfp |sealed |non-sealed )*(?:class|interface|enum|record|@interface)\s+([\w.$]+)/;
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.startsWith(" ") && line.trim().length > 0) {
+      const m = headerRe.exec(line);
+      if (m?.[1] !== undefined) {
+        if (current !== null) sections.push({ className: current.className, body: current.lines.join("\n") });
+        current = { className: m[1], lines: [line] };
+        continue;
+      }
+    }
+    if (current !== null) current.lines.push(line);
+  }
+  if (current !== null) sections.push({ className: current.className, body: current.lines.join("\n") });
+  return sections;
+}
+
 async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary> {
   const modsDir = path.join(instanceDir, "mods");
   const scanErrors: string[] = [];
@@ -1199,6 +1249,7 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
   const nestedJars: NestedJarScan[] = [];
   const nestedSkipped: Array<{ jar: string; bytes: number }> = [];
   const allCalls: GlBlitCall[] = [];
+  const observations: BytecodeObservation[] = [];
   let jarsScanned = 0;
   let nestedJarsScanned = 0;
 
@@ -1217,6 +1268,8 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
           .sort((a, b) => compareStrings(a.name, b.name));
         const hits = new Map<string, number>();
         const blitClasses: string[] = [];
+        const fileMetadataCandidates: string[] = [];
+        const setBlockCandidates: string[] = [];
         let classesScanned = 0;
         for (const entry of classEntries) {
           let data: Buffer;
@@ -1235,8 +1288,33 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
           if (matchedTokens.some((id) => BLIT_TOKEN_IDS.includes(id))) {
             blitClasses.push(entry.name.slice(0, -".class".length).replace(/\//g, "."));
           }
+          const className = entry.name.slice(0, -".class".length).replace(/\//g, ".");
+          if (
+            data.indexOf(Buffer.from("java/io/File")) >= 0 &&
+            FILE_METADATA_METHODS.some((method) => data.indexOf(Buffer.from(method)) >= 0) &&
+            looksLikeClientClass(className)
+          ) {
+            fileMetadataCandidates.push(className);
+          }
+          if (data.indexOf(Buffer.from("setBlock")) >= 0 && data.indexOf(Buffer.from("hasChunk")) >= 0) {
+            setBlockCandidates.push(className);
+          }
         }
         blitClasses.sort(compareStrings);
+        fileMetadataCandidates.sort(compareStrings);
+        setBlockCandidates.sort(compareStrings);
+        for (const className of fileMetadataCandidates) {
+          observations.push({
+            id: "file_metadata_on_client_class",
+            label: "client-side class references java.io.File metadata methods (isFile / lastModified / length) — a stat per call",
+            jar: name,
+            disabled,
+            class: className,
+            evidence: "class constant pool contains java/io/File and at least one of isFile, lastModified, length; class name matches a client-side pattern (lead, not a measurement)",
+            remediation:
+              "If the class runs on the render thread or a tick, derive the value once and refresh on a config-change event or a short TTL; see ShaderPackStateMemoMixin in fixes-and-resolutions/patches/frame-budget-compat/ and profiles/diagnostic spark_profiler render_thread_filesystem_stat.",
+          });
+        }
 
         // Jar-in-jar nested archives (e.g. sodium ships its classes under META-INF/jarjar/).
         const nestedEntries = zip.entries
@@ -1311,6 +1389,29 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
             for (const call of parseJavapBlitCalls(javap.stdout, name)) allCalls.push(call);
           }
         }
+        if (setBlockCandidates.length > 0) {
+          const javap = await runCommand("javap", ["-p", "-c", "-classpath", fullPath, ...setBlockCandidates], {
+            maxBuffer: 256 * 1024 * 1024,
+          });
+          if (javap.ok && javap.stdout.trim().length > 0) {
+            for (const section of splitJavapClassSections(javap.stdout)) {
+              const hasChunk = countJavapInvocations(section.body, "hasChunk");
+              const setBlock = countJavapInvocations(section.body, "setBlock");
+              if (setBlock > 0 && hasChunk > 0 && hasChunk < 5) {
+                observations.push({
+                  id: "setblock_with_sparse_haschunk_guards",
+                  label: "class calls Level.setBlock with fewer than five hasChunk guards (centre + four cardinals is the chunk-border pattern)",
+                  jar: name,
+                  disabled,
+                  class: section.className,
+                  evidence: `javap: ${setBlock} setBlock call site(s), ${hasChunk} hasChunk call site(s) in the class (lead, not a proof of a blocking path)`,
+                  remediation:
+                    "Before a setBlock neighbour update, guard the centre and the four cardinal neighbours (hasChunk(x-1,z), hasChunk(x+1,z), hasChunk(x,z-1), hasChunk(x,z+1)) and re-queue when one is absent; see ImmersiveSeasonsCardinalMixin in fixes-and-resolutions/patches/frame-budget-compat/.",
+                });
+              }
+            }
+          }
+        }
       } catch (error) {
         scanErrors.push(`${name}: ${errorMessage(error)}`);
       } finally {
@@ -1338,6 +1439,9 @@ async function scanRenderHooks(instanceDir: string): Promise<RenderHooksSummary>
     nested_jars_skipped: nestedSkipped,
     gl_blit_calls: allCalls,
     depth_blit_candidates: depthCandidates,
+    bytecode_observations: observations.sort(
+      (a, b) => compareStrings(a.id, b.id) || compareStrings(a.jar, b.jar) || compareStrings(a.class, b.class),
+    ),
     javap_errors: javapErrors.sort(compareStrings),
     scan_errors: scanErrors.sort(compareStrings),
   };

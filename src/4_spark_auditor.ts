@@ -26,6 +26,7 @@ export interface ProfilerTopNode {
 export interface ProfilerFinding {
   suspect_id: string;
   label: string;
+  remediation?: string;
   matches: number;
   total_time: number | null;
   top_nodes: ProfilerTopNode[];
@@ -274,6 +275,7 @@ function scanProfileFile(
     findings.push({
       suspect_id: suspect.id,
       label: suspect.label,
+      ...(suspect.remediation === undefined ? {} : { remediation: suspect.remediation }),
       matches: matched.length,
       total_time: totalTime,
       top_nodes: top,
@@ -390,6 +392,7 @@ export function auditSpark(
         aggregated.set(finding.suspect_id, {
           suspect_id: finding.suspect_id,
           label: finding.label,
+          ...(finding.remediation === undefined ? {} : { remediation: finding.remediation }),
           matches: finding.matches,
           total_time: finding.total_time,
           top_nodes: [...finding.top_nodes],
@@ -429,7 +432,7 @@ export function auditSpark(
       nativeNotes.push(`could not parse spark profile ${display}: ${message}`);
     }
   }
-  const profileSummary = summarizeSparkProfiles(nativeInputs);
+  const profileSummary = summarizeSparkProfiles(nativeInputs, rules.profiler.suspects);
   if (explicitProfiles) {
     nativeNotes.push(
       "--profile given: auto-discovered .sparkprofile and JSON exports in config/spark, spark and logs were not summarized.",

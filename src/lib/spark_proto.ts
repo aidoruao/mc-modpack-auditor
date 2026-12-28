@@ -361,6 +361,23 @@ export interface SparkProfileRenderMetrics {
   spore_renderers: SparkTimeEntry[];
 }
 
+export interface SparkNativeSuspectFinding {
+  suspect_id: string;
+  label: string;
+  remediation?: string;
+  matches: number;
+  total_ms: number;
+  top_nodes: Array<{ node: string; ms: number }>;
+}
+
+/** A suspect pattern (rules/known_patterns.json profiler.suspects) applied to native profile nodes. */
+export interface SparkNativeSuspect {
+  id: string;
+  label: string;
+  patterns: string[];
+  remediation?: string;
+}
+
 export interface SparkProfileSummary {
   files: SparkProfileFileSummary[];
   metrics: {
@@ -369,6 +386,7 @@ export interface SparkProfileSummary {
   };
   notes: string[];
   skipped_reason: string | null;
+  suspect_findings: SparkNativeSuspectFinding[];
 }
 
 const SPORE_PREFIX = "com.Harbinger.Spore.";
@@ -680,9 +698,13 @@ export interface SparkProfileInput {
   profile: SparkProfileData;
 }
 
-export function summarizeSparkProfiles(inputs: SparkProfileInput[]): SparkProfileSummary {
+export function summarizeSparkProfiles(
+  inputs: SparkProfileInput[],
+  suspects: SparkNativeSuspect[] = [],
+): SparkProfileSummary {
   const notes: string[] = [];
   const files: SparkProfileFileSummary[] = [];
+  const suspectAcc = new Map<string, { label: string; remediation?: string; matches: number; total_ms: number; top: Map<string, number> }>();
   const serverAcc = emptyServerAccumulator();
   const renderAcc = emptyRenderAccumulator();
 
@@ -712,7 +734,43 @@ export function summarizeSparkProfiles(inputs: SparkProfileInput[]): SparkProfil
     if (renderThread === null) notes.push(`${input.file}: no thread named "Render thread".`);
     else addRenderThread(renderAcc, renderThread);
     if (profile.metadata.number_of_ticks !== null) serverAcc.ticks += profile.metadata.number_of_ticks;
+    if (suspects.length > 0) {
+      for (const thread of profile.threads) {
+        for (const node of thread.nodes) {
+          const label = `${node.class_name}#${node.method_name}`;
+          for (const suspect of suspects) {
+            if (!suspect.patterns.some((pattern) => label.includes(pattern))) continue;
+            let entry = suspectAcc.get(suspect.id);
+            if (entry === undefined) {
+              entry = { label: suspect.label, matches: 0, total_ms: 0, top: new Map<string, number>() };
+              if (suspect.remediation !== undefined) entry.remediation = suspect.remediation;
+              suspectAcc.set(suspect.id, entry);
+            }
+            entry.matches += 1;
+            entry.total_ms += node.total_ms;
+            entry.top.set(label, (entry.top.get(label) ?? 0) + node.total_ms);
+          }
+        }
+      }
+    }
   }
+
+  const suspectFindings: SparkNativeSuspectFinding[] = [];
+  for (const [id, entry] of suspectAcc) {
+    const finding: SparkNativeSuspectFinding = {
+      suspect_id: id,
+      label: entry.label,
+      matches: entry.matches,
+      total_ms: round2(entry.total_ms),
+      top_nodes: [...entry.top.entries()]
+        .map(([node, ms]) => ({ node, ms: round2(ms) }))
+        .sort((a, b) => (b.ms !== a.ms ? b.ms - a.ms : a.node < b.node ? -1 : a.node > b.node ? 1 : 0))
+        .slice(0, 5),
+    };
+    if (entry.remediation !== undefined) finding.remediation = entry.remediation;
+    suspectFindings.push(finding);
+  }
+  suspectFindings.sort((a, b) => (b.total_ms !== a.total_ms ? b.total_ms - a.total_ms : a.suspect_id < b.suspect_id ? -1 : 1));
 
   const subsystems: SparkSubsystemEntry[] = [];
   for (const [name, self] of serverAcc.subsystem_self) {
@@ -787,5 +845,6 @@ export function summarizeSparkProfiles(inputs: SparkProfileInput[]): SparkProfil
       inputs.length === 0
         ? "No native spark .sparkprofile files found (searched config/spark, spark, logs for *.sparkprofile, or pass --profile <file>)."
         : null,
+    suspect_findings: suspectFindings,
   };
 }

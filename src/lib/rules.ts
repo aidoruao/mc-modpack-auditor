@@ -42,6 +42,8 @@ export interface ProfilerSuspect {
   id: string;
   label: string;
   patterns: string[];
+  /** Constructive, non-judgmental engineering guidance for authors (optional). */
+  remediation?: string;
 }
 
 export interface ProfilerRules {
@@ -134,10 +136,12 @@ function parseSuspects(value: unknown): ProfilerSuspect[] {
   if (!Array.isArray(value)) throw new Error("rules.profiler.suspects: expected an array");
   return value.map((item, i) => {
     const obj = requireRecord(item, `rules.profiler.suspects[${i}]`);
+    const remediation = obj.remediation === undefined ? undefined : requireString(obj, "remediation", `rules.profiler.suspects[${i}]`);
     return {
       id: requireString(obj, "id", `rules.profiler.suspects[${i}]`),
       label: requireString(obj, "label", `rules.profiler.suspects[${i}]`),
       patterns: requireStringArray(obj.patterns, `rules.profiler.suspects[${i}].patterns`),
+      ...(remediation === undefined ? {} : { remediation }),
     };
   });
 }
