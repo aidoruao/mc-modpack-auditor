@@ -13,6 +13,32 @@ a distance, a resolution or a setting.
 See also: `METHODOLOGY-LEGITIMACY.md` (Stage 8 world evidence), `README.md` (the Evidence chain table with the
 verified profile sha256 before/after values).
 
+## Mental Model: Static Leads vs. Runtime Evidence
+
+Think of a 164-restaurant inspection. Before service opens, the inspector walks every kitchen and notes
+structural observations: a burner placed next to loose paper, a cook who keeps stepping out to check the
+alley mailbox mid-recipe, a door propped open onto a stairwell. None of those notes is a fire; most kitchens
+with a burner beside paper never burn. The notes say only *this arrangement will cost you if the condition
+recurs*. When smoke does appear, the inspector does not re-walk 164 kitchens — they read the one recording
+that was running (the `.sparkprofile`), find the exact line that took the time, and match it to the lead that
+predicted it.
+
+That is the split in this repo:
+
+- **Static bytecode leads** (Stage 6 `bytecode_observations`, `file_metadata_on_client_class` 44 and
+  `setblock_with_sparse_haschunk_guards` 9 on the live pack): read-only class-file observations, worded as
+  "lead, not a measurement". They narrow where to look; they never name a culprit.
+- **Runtime evidence** (Stage 4 `.sparkprofile` `suspect_findings`, ms per thread/node): the recording that
+  says what actually happened. Only this can support a cause.
+- **Pairing**: a lead without a profile is a hypothesis; a profile finding without the lead is a number
+  without a fix. The Evidence index at the bottom pairs each verified profile sha256 with its patch and its
+  before/after numbers — e.g. the "checking the mailbox mid-recipe" lead (a `File#isFile` stat on the render
+  thread) was confirmed by the `11.35.17` profile at 404 ms and removed by `ShaderPackStateMemoMixin`
+  (536 → 12 ms).
+
+CLI reports (`audit-report.md` / `.json`) carry the telemetry only — no analogy, no blame; this section is
+the intuitive model, not a finding.
+
 ---
 
 ## The eight patterns

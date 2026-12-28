@@ -248,3 +248,8 @@ The 2026-12-26 crash was our own `ExpPathFinderBudgetMixin` non-static `@ModifyV
 - **Stage 6 bytecode observations** (`6_shader_auditor.ts` `bytecode_observations`): `file_metadata_on_client_class` (class pool has java/io/File + isFile/lastModified/length and a client-ish name; 44 on live pack) and `setblock_with_sparse_haschunk_guards` (javap: setBlock call sites > 0 with 1–4 hasChunk call sites; 9 on live pack: allayfolks BuilderJob/VillageAllayHomes, blockcollapse, celestech Paisaje/BloqueFantasma, flowing_fluids FFCommands, integrated_superheroes PrunedLanding, vector-bots Headlight, vettura CrudeOilShots). Both worded as "lead, not a measurement" with remediation.
 - Helpers exported for tests: `countJavapInvocations`, `splitJavapClassSections`.
 - **Tests:** `tests/composition_patterns.test.ts` (4). `npm test` **60/60**, `tsc --noEmit` exit 0. Audit re-run with 13.06.15 (exit 0). Commit staged/saved (not pushed).
+
+## 30. 2026-12-28 — METHODOLOGY-COMPOSITION.md mental model (static leads vs runtime evidence)
+
+- Added `## Mental Model: Static Leads vs. Runtime Evidence` at the top of METHODOLOGY-COMPOSITION.md: the 164-kitchen inspection analogy (structural leads from Stage 6 bytecode observations — 44 file_metadata_on_client_class, 9 setblock_with_sparse_haschunk_guards on the live pack — are hypotheses; only the .sparkprofile recording can support a cause; pairing example: `File#isFile` lead confirmed at 404 ms in `11.35.17`, removed by `ShaderPackStateMemoMixin`). CLI output (`audit-report.md/json`), src/ and README left unchanged.
+- `tsc --noEmit` exit 0, `npm test` 60/60.
