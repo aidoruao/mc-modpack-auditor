@@ -2,8 +2,8 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { canonicalJson, dirExists, readTextFileOrNull } from "./lib/util.ts";
-import { parseRulesJson } from "./lib/rules.ts";
+import { canonicalJson, dirExists } from "./lib/util.ts";
+import { loadRules } from "./lib/rules.ts";
 import type { KnownPatterns } from "./lib/rules.ts";
 import { loadInstanceLogs } from "./lib/instance.ts";
 import { discoverInstances, renderDiscoveryMarkdown } from "./lib/launchers.ts";
@@ -32,6 +32,7 @@ interface CliOptions {
   profilePaths: string[];
   includeArchived: boolean;
   discover: boolean;
+  localDir: string;
   launcherRoots: string[];
   help: boolean;
   error: string | null;
@@ -48,6 +49,7 @@ function usage(): string {
     "  --out <dir>        Directory for audit-report.md / audit-report.json (default: ./reports)",
     "  --profile <file>   Spark profiler export to summarize (.sparkprofile protobuf or JSON, repeatable); when given, auto-discovery in config/spark, spark and logs is skipped",
     "  --include-archived Also scan logs/*.log.gz for KubeJS [FORENSICS] records (Stage 5) and [GL_FORENSICS] records (Stage 7)",
+    "  --local <dir>      Local overlay directory (default: <repo>/local); its patterns.json is merged over rules/known_patterns.json when present",
     "  --discover         List Minecraft instances found in the known launcher locations (CurseForge, Prism, MultiMC, PolyMC, Modrinth, GDLauncher, ATLauncher, Technic, .minecraft) and exit",
     "  --launcher-root <dir>  Extra directory to scan with --discover (repeatable)",
     "  --help             Show this help",
@@ -63,6 +65,7 @@ function parseArgs(argv: string[]): CliOptions {
     profilePaths: [],
     includeArchived: false,
     discover: false,
+    localDir: "",
     launcherRoots: [],
     help: false,
     error: null,
@@ -78,6 +81,14 @@ function parseArgs(argv: string[]): CliOptions {
       options.json = true;
     } else if (arg === "--include-archived") {
       options.includeArchived = true;
+    } else if (arg === "--local") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--local requires a directory argument";
+        break;
+      }
+      options.localDir = value;
+      i += 1;
     } else if (arg === "--discover") {
       options.discover = true;
     } else if (arg === "--launcher-root") {
@@ -152,14 +163,10 @@ async function main(): Promise<number> {
   }
 
   const rulesPath = path.join(REPO_ROOT, "rules", "known_patterns.json");
-  const rulesText = readTextFileOrNull(rulesPath);
-  if (rulesText === null) {
-    process.stderr.write(`Error: rules file not found: ${rulesPath}\n`);
-    return 1;
-  }
+  const localDir = path.resolve(options.localDir.length > 0 ? options.localDir : path.join(REPO_ROOT, "local"));
   let rules: KnownPatterns;
   try {
-    rules = parseRulesJson(rulesText);
+    rules = loadRules({ basePath: rulesPath, localPath: path.join(localDir, "patterns.json") }).rules;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`Error: invalid rules file: ${message}\n`);

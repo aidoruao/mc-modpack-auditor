@@ -11,3 +11,6 @@ fixes-and-resolutions/patches/spore-path-throttle/build/classes/
 fixes-and-resolutions/patches/spore-path-throttle/build/sources.txt
 fixes-and-resolutions/patches/frame-budget-compat/build/classes/
 fixes-and-resolutions/patches/frame-budget-compat/build/sources.txt
+local/patterns.json
+local/registry.json
+local/patches/

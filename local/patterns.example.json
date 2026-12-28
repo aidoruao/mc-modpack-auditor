@@ -1,0 +1,24 @@
+{
+  "log_spam": [
+    {
+      "id": "example_custom_noise",
+      "label": "Example custom log line your pack always prints (replace with your own)",
+      "match": "Example custom noise marker"
+    }
+  ],
+  "jvm": {
+    "required_pairs": [
+      ["-XX:+UseZGC", "-XX:+ZGenerational"]
+    ]
+  },
+  "profiler": {
+    "suspects": [
+      {
+        "id": "example_custom_suspect",
+        "label": "Example profiler suspect: a class#method from your own mod list that costs time in your profiles",
+        "patterns": ["com.example.mymod.Thing#tick"],
+        "remediation": "What a developer could do instead (memo, guard, budget); copy local/patterns.example.json to local/patterns.json and edit."
+      }
+    ]
+  }
+}

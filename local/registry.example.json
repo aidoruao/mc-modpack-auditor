@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0.0",
+  "fixes": [
+    {
+      "id": "example-local-config-budget",
+      "kind": "config-tuning",
+      "title": "Example Level 1: cap a numeric JSON config key in your instance",
+      "description": "Copy local/registry.example.json to local/registry.json and edit: this entry sets config/example.json {\"maxThings\": 10 -> 2} when the key currently equals 10. Dry-run first; --apply backs up with .bak.<UTC> and records SHA-256 in state.json; --revert restores it.",
+      "config_edit": {
+        "file": "config/example.json",
+        "key": "maxThings",
+        "from": 10,
+        "to": 2
+      }
+    },
+    {
+      "id": "example-local-mixin-jar",
+      "kind": "jar-install",
+      "title": "Example Level 3: install your own fail-open Mixin jar (built with javac --release 21 + jar)",
+      "description": "Your local jar lives outside the repo's tracked patches; sha256 must match. requires_mods entries are prefixes of jar names that must be enabled in mods/ before the fix is applicable.",
+      "jar_source": "local/patches/my-local-mixin-1.0.0.jar",
+      "jar_target_name": "my-local-mixin-1.0.0.jar",
+      "jar_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "requires_mods": ["mymod"]
+    }
+  ]
+}

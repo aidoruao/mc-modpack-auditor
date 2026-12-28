@@ -36,6 +36,10 @@ interface RegistryFix {
   jar_sha256?: string;
   patch_dir?: string;
   module?: string;
+  /** Local overlay (jar-install): jar names (prefix, e.g. "spore") that must be enabled in mods/. */
+  requires_mods?: string[];
+  /** Local overlay (config-tuning): one numeric JSON key edit. */
+  config_edit?: { file: string; key: string; from: number; to: number };
 }
 
 interface Registry {
@@ -104,6 +108,7 @@ interface CliOptions {
   apply: boolean;
   revert: boolean;
   statePath: string;
+  localDir: string;
   help: boolean;
   error: string | null;
 }
@@ -130,6 +135,7 @@ function parseArgs(argv: string[]): CliOptions {
     apply: false,
     revert: false,
     statePath: DEFAULT_STATE,
+    localDir: path.join(HERE, "..", "local"),
     help: false,
     error: null,
   };
@@ -156,6 +162,14 @@ function parseArgs(argv: string[]): CliOptions {
       }
       options.statePath = value;
       i += 1;
+    } else if (arg === "--local-dir") {
+      const value = argv[i + 1];
+      if (value === undefined) {
+        options.error = "--local-dir requires a path";
+        break;
+      }
+      options.localDir = value;
+      i += 1;
     } else if (arg.startsWith("--")) {
       options.error = `unknown option: ${arg}`;
       break;
@@ -180,30 +194,208 @@ function fileSha(filePath: string): string {
   return sha256Hex(readFileSync(filePath));
 }
 
-function loadRegistry(): Registry {
+function normaliseRegistryFix(raw: unknown): RegistryFix | null {
+  if (!isRecord(raw)) return null;
+  if (typeof raw.id !== "string" || typeof raw.kind !== "string" || typeof raw.title !== "string") return null;
+  const fix: RegistryFix = {
+    id: raw.id,
+    kind: raw.kind,
+    title: raw.title,
+    description: typeof raw.description === "string" ? raw.description : undefined,
+    jar_source: typeof raw.jar_source === "string" ? raw.jar_source : undefined,
+    jar_target_name: typeof raw.jar_target_name === "string" ? raw.jar_target_name : undefined,
+    jar_sha256: typeof raw.jar_sha256 === "string" ? raw.jar_sha256 : undefined,
+    patch_dir: typeof raw.patch_dir === "string" ? raw.patch_dir : undefined,
+    module: typeof raw.module === "string" ? raw.module : undefined,
+  };
+  if (Array.isArray(raw.requires_mods) && raw.requires_mods.every((m) => typeof m === "string")) {
+    fix.requires_mods = raw.requires_mods as string[];
+  }
+  if (isRecord(raw.config_edit)) {
+    const ce = raw.config_edit;
+    if (
+      typeof ce.file === "string" &&
+      typeof ce.key === "string" &&
+      typeof ce.from === "number" &&
+      typeof ce.to === "number"
+    ) {
+      fix.config_edit = { file: ce.file, key: ce.key, from: ce.from, to: ce.to };
+    }
+  }
+  return fix;
+}
+
+/**
+ * Base registry plus an optional local overlay (local/registry.json by default). Local entries with
+ * the same id replace the base entry; new local entries are appended in sorted id order. The merge
+ * is deterministic and never mutates registry.json on disk.
+ */
+function loadRegistry(localDir: string): Registry {
   const text = readTextFileOrNull(path.join(HERE, "registry.json"));
   if (text === null) throw new Error("registry.json not found");
   const parsed: unknown = JSON.parse(text);
   if (!isRecord(parsed) || !Array.isArray(parsed.fixes)) throw new Error("registry.json has no fixes[]");
-  const fixes: RegistryFix[] = [];
+  const baseFixes: RegistryFix[] = [];
   for (const raw of parsed.fixes) {
-    if (!isRecord(raw)) continue;
-    if (typeof raw.id !== "string" || typeof raw.kind !== "string" || typeof raw.title !== "string") continue;
-    fixes.push({
-      id: raw.id,
-      kind: raw.kind,
-      title: raw.title,
-      description: typeof raw.description === "string" ? raw.description : undefined,
-      jar_source: typeof raw.jar_source === "string" ? raw.jar_source : undefined,
-      jar_target_name: typeof raw.jar_target_name === "string" ? raw.jar_target_name : undefined,
-      jar_sha256: typeof raw.jar_sha256 === "string" ? raw.jar_sha256 : undefined,
-      patch_dir: typeof raw.patch_dir === "string" ? raw.patch_dir : undefined,
-      module: typeof raw.module === "string" ? raw.module : undefined,
-    });
+    const fix = normaliseRegistryFix(raw);
+    if (fix !== null) baseFixes.push(fix);
   }
-  return { schema_version: typeof parsed.schema_version === "string" ? parsed.schema_version : "1.0.0", fixes };
+  const overlayText = readTextFileOrNull(path.join(localDir, "registry.json"));
+  if (overlayText === null) {
+    return { schema_version: typeof parsed.schema_version === "string" ? parsed.schema_version : "1.0.0", fixes: baseFixes };
+  }
+  const overlayParsed: unknown = JSON.parse(stripBom(overlayText));
+  if (!isRecord(overlayParsed) || !Array.isArray(overlayParsed.fixes)) {
+    throw new Error("local/registry.json has no fixes[]");
+  }
+  const localById = new Map<string, RegistryFix>();
+  for (const raw of overlayParsed.fixes) {
+    const fix = normaliseRegistryFix(raw);
+    if (fix !== null) localById.set(fix.id, fix);
+  }
+  const merged: RegistryFix[] = baseFixes.map((fix) => localById.get(fix.id) ?? fix);
+  const baseIds = new Set(baseFixes.map((fix) => fix.id));
+  const added = [...localById.values()].filter((fix) => !baseIds.has(fix.id));
+  added.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  merged.push(...added);
+  return {
+    schema_version: typeof overlayParsed.schema_version === "string" ? overlayParsed.schema_version : typeof parsed.schema_version === "string" ? parsed.schema_version : "1.0.0",
+    fixes: merged,
+  };
 }
 
+// ---------------------------------------------------------------------------
+// Planning (read-only)
+// ---------------------------------------------------------------------------
+
+/** Resolve a jar path from a registry entry: absolute, or relative to the repo root or fixes-and-resolutions/. */
+function resolveJarSource(jarSource: string): string {
+  if (path.isAbsolute(jarSource)) return jarSource;
+  const fromRepo = path.join(HERE, "..", jarSource);
+  if (existsSync(fromRepo)) return fromRepo;
+  return path.join(HERE, jarSource);
+}
+
+/** Local overlay jar-install: copy a built Mixin jar after sha256 + optional requires_mods checks. */
+function planGenericJarInstall(instanceDir: string, fix: RegistryFix): FixPlan {
+  const pre: Precondition[] = [];
+  const notes: string[] = [];
+  const modsDir = path.join(instanceDir, "mods");
+  const modEntries = dirExists(modsDir) ? listDirSorted(modsDir) : [];
+  for (const prefix of fix.requires_mods ?? []) {
+    const re = new RegExp("^" + prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ".*\\.jar$", "i");
+    const enabled = modEntries.find((n) => re.test(n));
+    pre.push({
+      name: `instance: ${prefix} jar enabled in mods/`,
+      ok: enabled !== undefined,
+      detail: enabled ?? `no ${prefix}*.jar in mods/`,
+    });
+  }
+  let source: string | null = null;
+  let target = "";
+  let targetExisted = false;
+  let targetPre: string | null = null;
+  if (fix.jar_source === undefined) {
+    pre.push({ name: "fix: registry jar_source", ok: false, detail: "local entry has no jar_source" });
+  } else {
+    source = resolveJarSource(fix.jar_source);
+    const found = existsSync(source);
+    pre.push({ name: "fix: built patch jar present", ok: found, detail: source });
+    if (found) {
+      const actual = fileSha(source);
+      const matches = fix.jar_sha256 !== undefined && actual === fix.jar_sha256;
+      pre.push({
+        name: "fix: patch jar sha256 matches registry entry",
+        ok: matches,
+        detail: `sha256=${actual}${matches ? "" : ` registry=${fix.jar_sha256 ?? "(none)"}`}`,
+      });
+      const targetName = fix.jar_target_name ?? path.basename(source);
+      target = path.join(modsDir, targetName);
+      targetExisted = existsSync(target);
+      targetPre = targetExisted ? fileSha(target) : null;
+    }
+  }
+  if (targetExisted && targetPre !== null && fix.jar_sha256 !== undefined && targetPre === fix.jar_sha256) {
+    pre.push({ name: "instance: not already installed with the same sha256", ok: false, detail: "already installed (same sha256); nothing to do" });
+  }
+  const actions: Action[] = [];
+  if (source !== null && target.length > 0) {
+    actions.push({ type: "copy-jar", source, target, target_existed: targetExisted, target_pre_sha256: targetPre });
+  }
+  if (fix.description !== undefined) notes.push(fix.description);
+  return { id: fix.id, kind: fix.kind, title: fix.title, preconditions: pre, applicable: pre.every((p) => p.ok), actions, notes, analysis: null };
+}
+
+/** Local overlay config-tuning: one numeric JSON key edit with a parse-only-that-key simulation. */
+function planGenericConfigNumeric(instanceDir: string, fix: RegistryFix): FixPlan {
+  const pre: Precondition[] = [];
+  const notes: string[] = [];
+  const ce = fix.config_edit;
+  if (ce === undefined) {
+    pre.push({ name: "fix: registry config_edit", ok: false, detail: "local entry has no config_edit {file,key,from,to}" });
+    return { id: fix.id, kind: fix.kind, title: fix.title, preconditions: pre, applicable: false, actions: [], notes, analysis: null };
+  }
+  const filePath = path.resolve(instanceDir, ce.file);
+  const text = readTextFileOrNull(filePath);
+  pre.push({ name: "instance: config file exists", ok: text !== null, detail: ce.file });
+  let edits: FileEdit[] = [];
+  if (text !== null) {
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(stripBom(text));
+    } catch (error) {
+      pre.push({ name: "instance: config parses as JSON", ok: false, detail: error instanceof Error ? error.message : String(error) });
+    }
+    if (parsed !== null) {
+      const record = isRecord(parsed) ? parsed : null;
+      const current = record !== null ? record[ce.key] : undefined;
+      pre.push({
+        name: `instance: ${ce.key} equals the expected from value`,
+        ok: typeof current === "number" && current === ce.from,
+        detail: `current=${String(current)} expected=${String(ce.from)}`,
+      });
+      const lines = text.split(/\r?\n/);
+      const found = findJsonNumberLine(lines, ce.key, String(ce.to));
+      if (found !== null && found.value === ce.from) {
+        edits = [{
+          key: ce.key,
+          old_value: String(ce.from),
+          new_value: String(ce.to),
+          line_number: found.index + 1,
+          old_line: found.old_line,
+          new_line: found.new_line,
+        }];
+      }
+      pre.push({
+        name: "instance: config line found for the proposal",
+        ok: edits.length === 1,
+        detail: edits.length === 1 ? `line ${edits[0]?.line_number ?? "?"}` : "key line not found / value differs",
+      });
+      if (edits.length === 1) {
+        try {
+          const candidate = applyEditsToText(text, edits);
+          const after: unknown = JSON.parse(stripBom(candidate));
+          const afterRecord = isRecord(after) ? after : null;
+          const keys = new Set([...Object.keys(record ?? {}), ...Object.keys(afterRecord ?? {})]);
+          let ok = afterRecord !== null;
+          for (const key of keys) {
+            if (key === ce.key) {
+              if (afterRecord?.[key] !== ce.to) ok = false;
+            } else if (JSON.stringify(record?.[key]) !== JSON.stringify(afterRecord?.[key])) {
+              ok = false;
+            }
+          }
+          pre.push({ name: "instance: simulated edit parses and only changes the proposed key", ok, detail: ok ? "only the key changes" : "unexpected change" });
+        } catch (error) {
+          pre.push({ name: "instance: simulated edit parses and only changes the proposed key", ok: false, detail: error instanceof Error ? error.message : String(error) });
+        }
+      }
+    }
+  }
+  const actions: Action[] = edits.length > 0 ? [{ type: "edit-lines", file: filePath, edits }] : [];
+  if (fix.description !== undefined) notes.push(fix.description);
+  return { id: fix.id, kind: fix.kind, title: fix.title, preconditions: pre, applicable: pre.every((p) => p.ok), actions, notes, analysis: null };
+}
 // ---------------------------------------------------------------------------
 // Planning (read-only)
 // ---------------------------------------------------------------------------
@@ -825,6 +1017,8 @@ function planAll(instanceDir: string, report: FixAuditReport, registry: Registry
     else if (fix.id === "spore-path-throttle") plans.push(planSporePathThrottle(instanceDir, report, fix));
     else if (fix.id === "immersive-seasons-budget") plans.push(planImmersiveSeasonsBudget(instanceDir, report, fix));
     else if (fix.id === "frame-budget-compat") plans.push(planFrameBudgetCompat(instanceDir, report, fix));
+    else if (fix.kind === "jar-install" && fix.jar_source !== undefined) plans.push(planGenericJarInstall(instanceDir, fix));
+    else if (fix.kind === "config-tuning" && fix.config_edit !== undefined) plans.push(planGenericConfigNumeric(instanceDir, fix));
     else {
       plans.push({
         id: fix.id,
@@ -1147,7 +1341,7 @@ function main(argv: string[]): number {
 
   let registry: Registry;
   try {
-    registry = loadRegistry();
+    registry = loadRegistry(path.resolve(options.localDir));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`Error: ${message}\n`);

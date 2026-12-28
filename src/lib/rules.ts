@@ -1,3 +1,5 @@
+import { readTextFileOrNull } from "./util.ts";
+
 export interface LogSpamRule {
   id: string;
   label: string;
@@ -188,6 +190,87 @@ export function parseKnownPatterns(value: unknown): KnownPatterns {
     mixin,
     profiler,
   };
+}
+
+/** Local overlay shape (local/patterns.json): only the arrays a cloner wants to extend. */
+export interface RulesOverlay {
+  log_spam?: LogSpamRule[];
+  jvm?: { required_pairs?: string[][] };
+  profiler?: { suspects?: ProfilerSuspect[] };
+}
+
+function mergeById<T extends { id: string }>(base: T[], overlay: T[]): T[] {
+  // No overlay entries: keep the base array untouched (byte-identical to rules/known_patterns.json).
+  if (overlay.length === 0) return base;
+  const byId = new Map<string, T>();
+  for (const item of base) byId.set(item.id, item);
+  for (const item of overlay) byId.set(item.id, item); // local id overrides the base entry
+  return [...byId.values()].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export function parseRulesOverlay(value: unknown): RulesOverlay {
+  const root = requireRecord(value, "local/patterns.json");
+  const overlay: RulesOverlay = {};
+  if (root.log_spam !== undefined) overlay.log_spam = parseLogSpam(root.log_spam);
+  if (root.jvm !== undefined) {
+    const jvmObj = requireRecord(root.jvm, "local.patterns.jvm");
+    if (jvmObj.required_pairs !== undefined) {
+      if (!Array.isArray(jvmObj.required_pairs)) throw new Error("local.patterns.jvm.required_pairs: expected an array");
+      overlay.jvm = {
+        required_pairs: jvmObj.required_pairs.map((pair, i) =>
+          requireStringArray(pair, `local.patterns.jvm.required_pairs[${i}]`),
+        ),
+      };
+    }
+  }
+  if (root.profiler !== undefined) {
+    const profilerObj = requireRecord(root.profiler, "local.patterns.profiler");
+    if (profilerObj.suspects !== undefined) overlay.profiler = { suspects: parseSuspects(profilerObj.suspects) };
+  }
+  return overlay;
+}
+
+/** Deterministic merge: local ids replace the base entry, new local entries appended in sorted order. */
+export function mergeRules(base: KnownPatterns, overlay: RulesOverlay): KnownPatterns {
+  const pairKeys = new Set(base.jvm.required_pairs.map((pair) => JSON.stringify(pair)));
+  const extraPairs: string[][] = [];
+  for (const pair of overlay.jvm?.required_pairs ?? []) {
+    const key = JSON.stringify(pair);
+    if (pairKeys.has(key)) continue;
+    pairKeys.add(key);
+    extraPairs.push(pair);
+  }
+  extraPairs.sort((a, b) => {
+    const ka = JSON.stringify(a);
+    const kb = JSON.stringify(b);
+    return ka < kb ? -1 : ka > kb ? 1 : 0;
+  });
+  return {
+    schema_version: base.schema_version,
+    log_spam: mergeById(base.log_spam, overlay.log_spam ?? []),
+    log_signals: base.log_signals,
+    thread: base.thread,
+    jvm: { required_pairs: [...base.jvm.required_pairs, ...extraPairs] },
+    mixin: base.mixin,
+    profiler: {
+      search_dirs: base.profiler.search_dirs,
+      filename_patterns: base.profiler.filename_patterns,
+      suspects: mergeById(base.profiler.suspects, overlay.profiler?.suspects ?? []),
+    },
+  };
+}
+
+/** Load base rules and, when present, the local overlay file (default: local/patterns.json). */
+export function loadRules(paths: { basePath: string; localPath?: string }): { rules: KnownPatterns; overlayApplied: boolean } {
+  const baseText = readTextFileOrNull(paths.basePath);
+  if (baseText === null) throw new Error(`rules file not found: ${paths.basePath}`);
+  const base = parseRulesJson(baseText);
+  if (paths.localPath === undefined) return { rules: base, overlayApplied: false };
+  const overlayText = readTextFileOrNull(paths.localPath);
+  if (overlayText === null) return { rules: base, overlayApplied: false };
+  const cleaned = overlayText.charCodeAt(0) === 0xfeff ? overlayText.slice(1) : overlayText;
+  const overlay = parseRulesOverlay(JSON.parse(cleaned));
+  return { rules: mergeRules(base, overlay), overlayApplied: true };
 }
 
 export function parseRulesJson(text: string): KnownPatterns {
