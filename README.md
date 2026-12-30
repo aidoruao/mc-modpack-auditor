@@ -269,8 +269,8 @@ node fixes-and-resolutions/apply_resolutions.ts --revert                        
 ## Evidence chain — spark profile finding → mixin → verified result
 
 Each row is one measured cause, the fail-open client shim that targets it (all in
-`fixes-and-resolutions/patches/frame-budget-compat/`, built into `frame-budget-compat-1.0.0.jar`,
-sha256 `b40929bd2d64bb89ae1dd26d97e32117bbd332dd255a0b4b075f52f96987ebf8`), and the before/after
+`fixes-and-resolutions/patches/frame-budget-compat/`, built into `frame-budget-compat-1.0.0.jar`
+v1.9.0, sha256 `befb1c5fe870d770fa73a2429401eafa27cd183b0ea243857371e1a941fe12ef`), and the before/after
 numbers from two consecutive 60 s `--thread *` Spark profiles of the same world (12A ACTIVE,
 renderDistance 26, shaders off). Profile sha256 in the forensic report folder.
 

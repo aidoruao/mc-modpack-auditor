@@ -10,9 +10,27 @@
     "WhisperingSpiritsThrottleMixin",
     "ShaderPackStateMemoMixin",
     "SpookyDoorLightMemoMixin",
-    "ImmersiveSeasonsCardinalMixin"
+    "ImmersiveSeasonsCardinalMixin",
+    "ClientEntityTickCadenceMixin",
+    "BetterBreakingTickCadenceMixin",
+    "AstralFxTickCadenceMixin",
+    "AdpotherSmogCadenceMixin",
+    "Weather2TickCadenceMixin",
+    "VetturaDynamicLightsGridCadenceMixin",
+    "SporeParticleTickCadenceMixin",
+    "BloodParticleTickCadenceMixin",
+    "TurboCullingMetaSolidMixin"
   ],
   "injectors": {
     "defaultRequire": 1
-  }
+  },
+  "mixins": [
+    "FlowingFluidsSearchCapMixin",
+    "FluidTickGovernorMixin",
+    "ItemTickCadenceMixin",
+    "XpOrbTickCadenceMixin",
+    "InfiniteBiomeRefillGateMixin",
+    "GoalSelectorTickCadenceMixin",
+    "LevelChunkSectionMetaMixin"
+  ]
 }

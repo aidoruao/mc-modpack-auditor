@@ -429,3 +429,92 @@ shader-on frame cost (after_level gap) — a future sensor/resolver would need i
 - Jar rebuilt: sha256 `b128d34a9e9848722163fa498af55ddaed3bb3f2508894cc1b7c804b6484f228`; adds `ShaderPackStateMemoMixin` (memo `getRenderingPath(DetectionReport)` 1000 ms per report summary; `invalidate()` clears; fail-open). Applied over v1.1.0 (`9041f880…`), backup `frame-budget-compat-1.0.0.jar.bak.20261228T161412Z`; state.json 11 applied.
 - SpookyDoors static-VBO cache: **not implemented** — `SpookyDoorRenderer` keeps no vertex buffer or per-door progress; a cache would be a replacement renderer. Documented as a structural lever with the celestech star dome.
 - Verified: `tsc --noEmit` exit 0, `npm test` 56/56, dry-run 1 applicable → applied. Not loaded in game yet.
+
+## Fix 6 update — frame-budget-compat v1.6.1 (2026-12-30 03:15)
+
+- Jar rebuilt: sha256 `6b44e812f0a93325a2247fddc8ecc268472719a67f58fd742bed3a88a2292f29` (11,034 B, 15 entries), `version="1.6.1"`. Adds `FlowingFluidsSearchCapMixin` (`framebudgetcompat.mixin`, listed under `mixins` in `framebudgetcompat.mixins.json`): `@Inject` HEAD of `traben.flowing_fluids.FFFluidUtils$ConnectedPlaceSearch.tryAdd(BlockPos, BlockState, Direction)Z`, return `false` once `seen.size() >= FBC_MAX_VISITED` (64), fail-open on any `Throwable`. Safety ceiling only: `waterFlowDistance` is 4 and the search is depth-bounded, so `seen` stays around ~24 nodes and normal 4-block flow is untouched.
+- **Registry:** `frame-budget-compat.jar_sha256` `b40929bd…ebf8` → `6b44e812…2f29`; title/description add item (8).
+- **Applied:** `mods/frame-budget-compat-1.0.0.jar` replaced via `apply_resolutions.ts --apply` (backup `frame-budget-compat-1.0.0.jar.bak.20261230T081508Z`, pre `b40929bd…ebf8`; 1 applicable / 5 refused); deployed sha verified `6b44e812…2f29`; `config/flowing_fluids.json` untouched (`waterFlowDistance: 4`).
+- **Tests:** `tests/frame_budget_compat.test.ts` 3/3, `node --test "tests/"*.test.ts` 64/64, `./verify.sh` 24/24 exit 0.
+- **Not verified:** in-game load / tickFluid effect; with depth 4 (< 64 visited) the cap is not expected to change the 02:43:45 `tickFluid` 24,160 ms. See HANDOFF §64.
+
+
+## Fix 6 update — frame-budget-compat v1.6.2 (2026-12-30 03:38)
+
+- Jar rebuilt: sha256 `448d3a1335f20faf8e2c3fc9877d6d50966139689309a6874e26ff0762d6825f` (12,550 B, 16 entries), `version="1.6.2"`. Adds `FluidTickGovernorMixin` (`@Mixin(ServerLevel.class)`, common `mixins`): HEAD inject on `tickFluid(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/material/Fluid;)V` (cancellable) + RETURN inject. Measures wall time in allowed `tickFluid` calls per (ServerLevel, gameTime); once `fbc$fluidUsedNanos >= FBC_FLUID_BUDGET_NANOS` (10 ms) any further scheduled fluid tick of that tick whose fluid still matches is re-scheduled with `scheduleTick(pos, fluid, max(1, fluid.getTickDelay(level)))` and cancelled (deferred, never dropped; fail-open `catch (Throwable)`). `config/flowing_fluids.json` untouched.
+- **Registry:** `frame-budget-compat.jar_sha256` `6b44e812…2f29` → `448d3a13…825f`; title/description add item (9); "(Mixin mod, fail-open; common + client)".
+- **Applied:** `mods/frame-budget-compat-1.0.0.jar` replaced via `apply_resolutions.ts --apply` (backup `frame-budget-compat-1.0.0.jar.bak.20261230T083849Z`, pre `6b44e812…2f29`); deployed sha verified `448d3a13…825f`. Same run also did a no-op spore-path-throttle replace (same sha `049a5021…c7e`, identical backup `spore-path-throttle-1.0.0.jar.bak.20261230T083849Z`, extra state entry at 08:38:49.440Z — planner lacks a same-sha guard).
+- **Tests:** `tests/frame_budget_compat.test.ts` 4/4 (new bytecode test), `npm test` 65/65, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
+- **Not verified:** in-game load / tickFluid effect. See HANDOFF §66.
+
+## Fix 6 update — frame-budget-compat v1.6.3 (2026-12-30 04:16)
+
+- Jar rebuilt: sha256 `9fdac403eb13bca5ed7ba7809a6aa1350b784f65c63f267c1bb134627b5d5689` (14,510 B, 19 entries; the superseded first build 10fb86a7… was 14,806 B), `version="1.6.3"`.
+  - `FluidTickGovernorMixin`: `FBC_FLUID_BUDGET_NANOS` 10,000,000 → **5,000,000 ns (5 ms)**.
+  - New `ItemTickCadenceMixin` (`@Mixin(ItemEntity.class)`): HEAD of `tick()V`, cancellable; skips the tick unless `tickCount & 3 == 0`; on a ticked frame `age += 3` (unless the -32768 sentinel) and `pickupDelay = max(0, pickupDelay - 3)` (unless 32767). `tickCount` is not modified (ServerLevel/ClientLevel#tickNonPassenger increments it before `Entity#tick()`), so `tickCount % 40 == 0` (mergeWithNeighbours) still fires every 40 game ticks.
+  - New `XpOrbTickCadenceMixin` (`@Mixin(ExperienceOrb.class)`): HEAD of `tick()V`, cancellable; skips unless `tickCount & 3 == 1`; `age += 3`; `tickCount % 20 == 1` (scanForEntities) still fires every 20 game ticks.
+  - Both registered in `framebudgetcompat.mixins.json` `mixins` (common); fail-open `catch (Throwable)`.
+- **Registry:** `frame-budget-compat.jar_sha256` `448d3a13…825f` → `9fdac403…5689`; description: budget 10 → 5 ms, item (10) cadence.
+- **Applied:** two replaces in this round (first build 10fb86a7… at 09:14:58, final 9fdac403… at 09:16:45; backups `.bak.20261230T091458Z` = 448d3a13…, `.bak.20261230T091645Z` = 10fb86a7…); deployed `mods/frame-budget-compat-1.0.0.jar` sha verified `9fdac403…`. `state.json` applied 20. `config/flowing_fluids.json` untouched (`waterFlowDistance: 4`).
+- **Tests:** `tests/frame_budget_compat.test.ts` 5/5 (version 1.6.3, 5,000,000 ns constant, both cadence classes + shadows + `tick()V` HEAD cancellable), `npm test` 66/66, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
+- **Not verified:** in-game load / effect. Expected (info stage arithmetic): tickFluid 11.26 → ~6.3 ms/tick, ItemEntity+XP 4.87 → ~1.2 ms/tick, tickServer 60.4 → ~51.8 ms/tick (19.3 TPS). See HANDOFF §69.
+
+## Fix 6 update — frame-budget-compat v1.6.4 (2026-12-30 04:30)
+
+- Jar rebuilt: sha256 `8b93a96b6ea993f76d4af71d6df991200a3a932443f42ca28bdd9dcab1a9ef94` (15,832 B, 19 entries), `version="1.6.4"`.
+  - New `InfiniteBiomeRefillGateMixin` (`@Mixin(targets = "traben.flowing_fluids.FFFluidUtils", remap = false)`), two static `@Inject(..., at = @At("RETURN"), cancellable = true)` handlers:
+    - `matchInfiniteBiomes(Lnet/minecraft/core/Holder;)Z`: when the original returns true, return true only if `biome.is(BiomeTags.IS_OCEAN)`; rivers, beaches, swamps, mangrove swamps → false.
+    - `isWithinInfiniteBiomeHeights(II)Z`: return `(y == seaLevel || y == seaLevel - 1)` regardless of `fastBiomeRefillAtSeaLevelOnly` (the flag stays false in config; the gate is enforced at the method).
+    - both fail-open (`catch (Throwable)` leaves the original value).
+  - `framebudgetcompat.mixins.json` `mixins` adds `InfiniteBiomeRefillGateMixin`.
+- **Registry:** `frame-budget-compat.jar_sha256` `9fdac403…5689` → `8b93a96b…ef94`; title/description add item (11).
+- **Applied:** `mods/frame-budget-compat-1.0.0.jar` replaced via `apply_resolutions.ts --apply` (1 applicable / 5 refused; backup `frame-budget-compat-1.0.0.jar.bak.20261230T093040Z` = `9fdac403…`); deployed sha verified `8b93a96b…ef94`. `state.json` applied 21. `config/flowing_fluids.json` untouched (sha256 `233a7682…beac`, fastBiomeRefillAtSeaLevelOnly still `false`, waterFlowDistance 4).
+- **Tests:** `tests/frame_budget_compat.test.ts` 6/6 (new test 6: FFFluidUtils target, both method descriptors, RETURN + cancellable, `BiomeTags.IS_OCEAN` + `Holder.is(TagKey)`, no IS_RIVER / IS_BEACH, Throwable catch), `npm test` 67/67, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
+- **Not verified:** in-game load/behaviour. See HANDOFF §70 (includes the biome evidence: the 12A basin is plains + terralith cave biomes, so the refill path was already inactive there).
+
+## Fix 6 update — frame-budget-compat v1.6.5 (2026-12-30 04:51) — crash fix for the v1.6.3 cadence mixins
+
+- **Crash 2026-12-30 04:50:15 (client, Bootstrap):** `MixinApplyError: framebudgetcompat.mixins.json:ItemTickCadenceMixin … FAIL` → `InvalidMixinException: @Shadow field tickCount was not located in the target class net.minecraft.world.entity.item.ItemEntity. No refMap loaded.` `tickCount` is declared on `net.minecraft.world.entity.Entity` (public), not on ItemEntity — a `@Shadow` on a mixin targeting a subclass does not resolve an inherited field here. The same defect existed in `XpOrbTickCadenceMixin` (`ExperienceOrb`). v1.6.3 and v1.6.4 had never been launched before this crash (the 03:41 launch was v1.6.2).
+- **Fix:** removed `@Shadow public int tickCount` from both cadence mixins; the handler now reads `((net.minecraft.world.entity.Entity) (Object) this).tickCount` (javap: `Fieldref net/minecraft/world/entity/Entity.tickCount:I`). Shadows left: `ItemTickCadenceMixin` age + pickupDelay (both declared in ItemEntity, verified), `XpOrbTickCadenceMixin` age (declared in ExperienceOrb, verified). No other logic change.
+- **Tests:** the v1.6.3 test asserted the `tickCount` shadow (it encoded the bug) — replaced with: must contain `net/minecraft/world/entity/Entity.tickCount:I`, must NOT contain `…Mixin.tickCount:I`. `tests/frame_budget_compat.test.ts` 6/6; `npm test` 67/67; `./verify.sh` 24/24 exit 0; `tsc --noEmit` exit 0.
+- **Jar:** sha256 `8e1a041936fe638e4b3ae284a905d0edbe92eace6ff65970f536f814aba4da02` (15,876 B, 19 entries), `version="1.6.5"`. Registry sha `8b93a96b…` → `8e1a0419…`; description notes tickCount is a superclass field, not a @Shadow.
+- **Applied:** `apply_resolutions --apply` → replaced `mods/frame-budget-compat-1.0.0.jar` `8b93a96b…` → `8e1a0419…`; backup `frame-budget-compat-1.0.0.jar.bak.20261230T095134Z` (= `8b93a96b…`, the crashing build); `state.json` applied 22. `config/flowing_fluids.json` untouched.
+- **Not verified:** the next launch. `InfiniteBiomeRefillGateMixin` (v1.6.4) was never applied before the crash — it is the next new mixin to be exercised; if it fails, the log will name `InfiniteBiomeRefillGateMixin` and the revert target is the last in-game-proven build v1.6.2 (`448d3a13…`, backup `frame-budget-compat-1.0.0.jar.bak.20261230T091458Z`).
+- Fallback hashes for revert: v1.6.4 `8b93a96b…` (crashes), v1.6.3 `9fdac403…` (crashes: same shadow bug), **last known-good in-game build = v1.6.2 `448d3a13…`** (backup `frame-budget-compat-1.0.0.jar.bak.20261230T091458Z`).
+
+## Fix 6 update — frame-budget-compat v1.7.0 (2026-12-30 10:22) — client cadence bundle (deep-dive items 1–5)
+
+- Jar rebuilt: sha256 `5d967927c30017e4bd8fc93a90e19f10a6ad667443568d6147e7aa04af6b215e` (21,514 B, 25 entries), `version="1.7.0"`. Six new client mixins (`client` list in `framebudgetcompat.mixins.json`), all `@Inject(HEAD, cancellable)` + `catch (Throwable)`:
+  - `ClientEntityTickCadenceMixin` (`@Mixin(ClientLevel.class)`): `tickNonPassenger(Lnet/minecraft/world/entity/Entity;)V` — entities farther than 32 blocks from the client player are ticked once every 4 frames (`(tickCount + 1) & 3 == 0`), `tickCount += 1` on skipped frames; players, entities with passengers and near entities keep the per-frame tick.
+  - `BetterBreakingTickCadenceMixin` (`dev.fallingcloud.betterbreaking.fx.EffectManager#tick()V`), `AstralFxTickCadenceMixin` (`com.astralrealms.client.fx.ElementSpellRenderer#clientTick(Minecraft)V`), `AdpotherSmogCadenceMixin` (`com.endertech.minecraft.mods.adpother.renderers.Smog#onAmbientParticleTick(ClientLevel,RandomSource,BlockPos)V`), `Weather2TickCadenceMixin` (`weather2.ClientTickHandler#tick(ClientTickEvent$Pre)V`), `VetturaDynamicLightsGridCadenceMixin` (`com.antaurora.vettura.client.light.OccupancyGrid#update(ClientLevel,DDDZ)V`): every 2nd call cancelled via a `@Unique static long` call counter.
+  - Every target signature verified by javap against the instance jars before the build; `client jar` descriptors and static/instance handler kinds match.
+- **Registry:** `frame-budget-compat.jar_sha256` `8e1a0419…4a02` → `5d967927…215e`; description item (12).
+- **Applied:** `mods/frame-budget-compat-1.0.0.jar` `8e1a0419…` → `5d967927…` (backup `frame-budget-compat-1.0.0.jar.bak.20261230T102231Z` = `8e1a0419…`); `state.json` applied 23. `config/flowing_fluids.json` untouched.
+- **Tests:** `tests/frame_budget_compat.test.ts` 7/7 (new test for the six client mixins: target string, method descriptor, HEAD + cancellable, Throwable, counter field; plus ClientLevel `distanceToSqr`, `Entity.tickCount`, `Player` exemption), `npm test` 68/68, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
+- **Not verified:** the next launch. Expected (deep-dive arithmetic): client entity tick ~6.2 → ~1.5–2.5 ms/frame (90 % of 418 entities are >32 blocks), BetterBreaking 1.68 → 0.84, AstralRealms 1.28 → 0.64, adpother 1.52 → 0.76, weather2 0.84 → 0.42, vettura grid 1.51 → 0.76: ≈ 6 ms/frame → ~52 ms/frame ≈ 19–20 fps. 80–100 fps remains out of reach (deep-dive §3 ceiling ≈30 ms/frame).
+
+## Fix 6 update — frame-budget-compat v1.8.0 (2026-12-30 11:22) — main-thread constants + goal/particle cadence; off-thread bitmask pipeline NOT built
+
+- Jar rebuilt: sha256 `beb8d4084d5bde984dcb3a13a1eb4171774dd3335b08915617003e0ae764f2b3` (24,069 B, 28 entries), `version="1.8.0"`.
+  - `TurboCullingRecheckMixin`: added `@ModifyConstant(method="isOccluded", constant=@Constant(intValue=150))` → 48 (`MAX_CHECKS_PER_FRAME`; javap: `bipush 48`, annotation `intValue=150`); the 6→12 patches stay.
+  - `FluidTickGovernorMixin`: `FBC_FLUID_BUDGET_NANOS` 5,000,000 → **4,000,000L**.
+  - `BetterBreakingTickCadenceMixin`: 1-in-2 → **1-in-3** (`lrem 3`).
+  - New `GoalSelectorTickCadenceMixin` (`@Mixin(GoalSelector.class)`, common): `tick()V` HEAD cancellable, every 2nd call cancelled (per-instance `@Unique long fbc$gsCalls`). Applies to every GoalSelector (all mobs; GoalSelector has no mob reference).
+  - New `SporeParticleTickCadenceMixin` and `BloodParticleTickCadenceMixin` (`com.Harbinger.Spore.Particles.SporeParticle` / `BloodParticle`, client): `tick()V` HEAD cancellable, every 2nd call cancelled.
+- **Not built:** the chunk-section bitmask snapshot cache / daemon worker pool (see HANDOFF §77 for the reason — `rayClear`'s `isSolidRender` needs block-state shapes, not a solidity bit; `OccupancyGrid#value` and the Spore A* read live level state per node). The `scripts/clone_bench_save.sh` helper was added (syntax-checked, not run: the 12A ACTIVE save is 210 MB).
+- **Registry:** `frame-budget-compat.jar_sha256` `5d967927…215e` → `beb8d408…f2b3`; description item (13).
+- **Applied:** `mods/frame-budget-compat-1.0.0.jar` `5d967927…` → `beb8d408…` (backup `frame-budget-compat-1.0.0.jar.bak.20261230T112215Z` = `5d967927…`); `state.json` applied 24. `config/flowing_fluids.json` untouched.
+- **Tests:** `tests/frame_budget_compat.test.ts` 8/8 (v1.8.0 test: `intValue=150` → `bipush 48`, `6 -> 12` kept, BetterBreaking `lrem 3`, GoalSelector + two Spore particle mixins), `npm test` 69/69, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
+- **Not verified:** the next launch. Expected: `TurboCulling#shouldRender` 1.52 → ~0.6–0.8; `ParticleEngine#tick` 3.81 → ~2.5–2.8; `GoalSelector#tick` (server) −0.5–1.0; BetterBreaking 2.12 → ~1.4; `tickFluid` 6.56 → ~5.5; `tickServer` 61.6 → ~59.5; frame 63.2 → ~60–61 (drift-dependent).
+
+## Fix 6 update — frame-budget-compat v1.9.0 (2026-12-30 19:20) — dirty-on-write 16-bit section metadata cache + daemon worker pool
+
+- Jar rebuilt: sha256 `befb1c5fe870d770fa73a2429401eafa27cd183b0ea243857371e1a941fe12ef`, `version="1.9.0"`.
+  - `framebudgetcompat.section.MetaClassifier` (pure): classifies a BlockState with `EmptyBlockGetter.INSTANCE` + `BlockPos.ZERO` into `short`: bit0 FULL_SOLID (`isSolidRender(EMPTY, ZERO) == full` and full shape), bit1 COLLISION, bit2 LIQUID, bits3-6 light emission (`getLightEmission()`, deprecated in 1.21.1 — the only accessor, `@SuppressWarnings("deprecation")` with the reason recorded), bit7 FALLBACK (`hasBlockEntity()` or non-full non-empty shape or isSolidRender ≠ full).
+  - `LevelChunkSectionMetaMixin` (`@Mixin(LevelChunkSection.class) implements FbcSectionMeta`, common): `@Unique volatile short[] fbc$meta` (lazy, 8 KiB; `null` for `hasOnlyAir()` sections), `@Unique volatile long[] fbc$solidBits`, `fbc$built`/`fbc$building` flags. `fbc$meta()` builds once from `getBlockState(x,y,z)` ×4096 (main thread) then submits a `FbcWorkerPool` job that derives the 64-long solid bitmask; `@Inject` at RETURN of `setBlockState(IIILBlockState;)[BlockState]` rewrites exactly one cell `(y<<8)|(z<<4)|x`. `fbc$invalidate()` drops the cache.
+  - `FbcWorkerPool`: `WORKERS = max(2, availableProcessors() - 4)` daemon threads `fbc-worker-N`; one `AtomicReference<Runnable>` single-slot conflating queue per lane (newer task overwrites an unstarted one); loop `getAndSet(null)` else `LockSupport.parkNanos(1_000_000)`; `STARTED` AtomicBoolean; per-task `catch (Throwable)`; no `synchronized`, no `Future.get`, no Level/GL reference.
+  - `TurboCullingMetaSolidMixin` (client): `@Redirect` on `BlockState.isSolidRender(BlockGetter, BlockPos)` inside `rayClear(ClientLevel,DDDDDD)Z` — answers bit0 from the section meta when the cell is not FALLBACK; fallback cells, all-air sections, missing chunks and any Throwable fall back to the original call.
+- **Registry:** `frame-budget-compat.jar_sha256` `beb8d408…f2b3` → `befb1c5f…12ef`; description item (14); title updated.
+- **Applied:** `mods/frame-budget-compat-1.0.0.jar` `beb8d408…` → `befb1c5f…`; backup `frame-budget-compat-1.0.0.jar.bak.20261230T192014Z` = `beb8d408…`; `state.json` applied 25 (19:20:14Z); `config/flowing_fluids.json` untouched.
+- **Tests:** `tests/frame_budget_compat.test.ts` 9/9 (new v1.9.0 test: LevelChunkSection target + FbcSectionMeta interface + setBlockState descriptor + short[] fbc$meta + hasOnlyAir + MetaClassifier; classifier uses EmptyBlockGetter.INSTANCE/BlockPos.ZERO/getLightEmission/hasBlockEntity and no Level; worker pool: availableProcessors, setDaemon, AtomicReference, parkNanos, no synchronized, no Future, no Level/GL; redirect: rayClear + isSolidRender + FbcSectionMeta + Throwable), `npm test` 70/70, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
+- **Not verified:** launch. Build cost per section (4096 classify calls on first fbc$meta()) is on the render thread the first time rayClear touches a section; expected gain is bounded by `shouldRender` 0.63 ms/frame (v1.8.0). Benchmark on 12A_BENCH.

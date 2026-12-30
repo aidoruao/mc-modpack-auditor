@@ -62,3 +62,215 @@ test("frame-budget-compat: refused when a target mod is missing", () => {
   assert.ok(r.out.includes("status: REFUSED"), r.out);
   assert.ok(r.out.includes("no ChunkAnimator jar in mods/"), r.out);
 });
+
+test("frame-budget-compat: jar sha matches registry and carries the governor + item/XP cadence + refill gate + client cadence mixins (v1.7.0)", (t) => {
+  assert.ok(existsSync(JAR), `built jar missing: ${JAR}`);
+  const registry = JSON.parse(readFileSync(path.join(REPO, "fixes-and-resolutions", "registry.json"), "utf8")) as {
+    fixes: Array<{ id: string; jar_sha256?: string }>;
+  };
+  const entry = registry.fixes.find((f) => f.id === "frame-budget-compat");
+  assert.ok(entry !== undefined, "registry entry frame-budget-compat missing");
+  assert.equal(sha(JAR), entry.jar_sha256);
+  const listing = spawnSync("unzip", ["-Z1", JAR], { encoding: "utf8" });
+  assert.equal(listing.status, 0, listing.stderr);
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/FluidTickGovernorMixin.class"), "jar must contain FluidTickGovernorMixin.class");
+  const mixinsJson = spawnSync("unzip", ["-p", JAR, "framebudgetcompat.mixins.json"], { encoding: "utf8" });
+  assert.equal(mixinsJson.status, 0, mixinsJson.stderr);
+  assert.ok(mixinsJson.stdout.includes('"FluidTickGovernorMixin"'), "mixins.json must list FluidTickGovernorMixin");
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/GoalSelectorTickCadenceMixin.class"), "jar must contain GoalSelectorTickCadenceMixin.class");
+  assert.ok(mixinsJson.stdout.includes('"GoalSelectorTickCadenceMixin"'), "mixins.json must list GoalSelectorTickCadenceMixin");
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/LevelChunkSectionMetaMixin.class"), "jar must contain LevelChunkSectionMetaMixin.class");
+  assert.ok(mixinsJson.stdout.includes('"LevelChunkSectionMetaMixin"'), "mixins.json must list LevelChunkSectionMetaMixin");
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/TurboCullingMetaSolidMixin.class"), "jar must contain TurboCullingMetaSolidMixin.class");
+  assert.ok(mixinsJson.stdout.includes('"TurboCullingMetaSolidMixin"'), "mixins.json must list TurboCullingMetaSolidMixin");
+  for (const c of ["framebudgetcompat/section/FbcSectionMeta.class", "framebudgetcompat/section/MetaClassifier.class", "framebudgetcompat/section/FbcWorkerPool.class"]) assert.ok(listing.stdout.split(/\r?\n/).includes(c), `jar must contain ${c}`);
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/ItemTickCadenceMixin.class"), "jar must contain ItemTickCadenceMixin.class");
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/XpOrbTickCadenceMixin.class"), "jar must contain XpOrbTickCadenceMixin.class");
+  assert.ok(mixinsJson.stdout.includes('"ItemTickCadenceMixin"'), "mixins.json must list ItemTickCadenceMixin");
+  assert.ok(mixinsJson.stdout.includes('"XpOrbTickCadenceMixin"'), "mixins.json must list XpOrbTickCadenceMixin");
+  assert.ok(listing.stdout.split(/\r?\n/).includes("framebudgetcompat/mixin/InfiniteBiomeRefillGateMixin.class"), "jar must contain InfiniteBiomeRefillGateMixin.class");
+  assert.ok(mixinsJson.stdout.includes('"InfiniteBiomeRefillGateMixin"'), "mixins.json must list InfiniteBiomeRefillGateMixin");
+  for (const name of [
+    "ClientEntityTickCadenceMixin",
+    "BetterBreakingTickCadenceMixin",
+    "AstralFxTickCadenceMixin",
+    "AdpotherSmogCadenceMixin",
+    "Weather2TickCadenceMixin",
+    "VetturaDynamicLightsGridCadenceMixin",
+    "SporeParticleTickCadenceMixin",
+    "BloodParticleTickCadenceMixin",
+  ]) {
+    assert.ok(listing.stdout.split(/\r?\n/).includes(`framebudgetcompat/mixin/${name}.class`), `jar must contain ${name}.class`);
+    assert.ok(mixinsJson.stdout.includes(`"${name}"`), `mixins.json must list ${name}`);
+  }
+  const modsToml = spawnSync("unzip", ["-p", JAR, "META-INF/neoforge.mods.toml"], { encoding: "utf8" });
+  assert.equal(modsToml.status, 0, modsToml.stderr);
+  assert.ok(modsToml.stdout.includes('version="1.9.0"'), "mods.toml must declare version 1.9.0");
+  const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.FluidTickGovernorMixin"], { encoding: "utf8" });
+  if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(jp.status, 0, jp.stderr);
+  const text = jp.stdout;
+  assert.ok(text.includes('method=["tickFluid(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/material/Fluid;)V"]'), "must target ServerLevel#tickFluid(BlockPos, Fluid)");
+  assert.ok(text.includes('value="HEAD"') && text.includes("cancellable=true"), "HEAD inject must be cancellable");
+  assert.ok(text.includes('value="RETURN"'), "RETURN inject must measure elapsed time");
+  assert.ok(text.includes("ConstantValue: long 4000000l"), "budget constant must be 4 ms (4000000 ns)");
+  assert.ok(text.includes("scheduleTick:(Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/material/Fluid;I)V"), "deferred ticks must be re-scheduled via scheduleTick");
+  assert.ok(text.includes("getTickDelay:"), "reschedule delay must come from Fluid#getTickDelay");
+  assert.ok(text.includes("java/lang/Throwable"), "fail-open catch must be present");
+});
+
+test("frame-budget-compat: ItemEntity and ExperienceOrb cadence mixins (1 tick in 4, counters compensated)", (t) => {
+  const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.ItemTickCadenceMixin"], { encoding: "utf8" });
+  if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(jp.status, 0, jp.stderr);
+  const item = jp.stdout;
+  assert.ok(item.includes('value=[class Lnet/minecraft/world/entity/item/ItemEntity;]'), "ItemTickCadenceMixin must target ItemEntity");
+  assert.ok(item.includes('method=["tick()V"]'), "must inject into tick()V");
+  assert.ok(item.includes('value="HEAD"') && item.includes("cancellable=true"), "HEAD inject must be cancellable");
+  assert.ok(item.includes("ConstantValue: int 4"), "cadence constant must be 4 (one tick in four)");
+  assert.ok(item.includes("framebudgetcompat/mixin/ItemTickCadenceMixin.age:I"), "must shadow age");
+  assert.ok(item.includes("framebudgetcompat/mixin/ItemTickCadenceMixin.pickupDelay:I"), "must shadow pickupDelay");
+  assert.ok(item.includes("net/minecraft/world/entity/Entity.tickCount:I"), "must read Entity.tickCount (superclass field)");
+  assert.ok(!item.includes("framebudgetcompat/mixin/ItemTickCadenceMixin.tickCount:I"), "must NOT @Shadow tickCount (fails to apply: not declared on ItemEntity; crash 2026-12-30 04:50)");
+  assert.ok(item.includes("java/lang/Throwable"), "fail-open catch must be present");
+  const xp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.XpOrbTickCadenceMixin"], { encoding: "utf8" });
+  assert.equal(xp.status, 0, xp.stderr);
+  const orb = xp.stdout;
+  assert.ok(orb.includes('value=[class Lnet/minecraft/world/entity/ExperienceOrb;]'), "XpOrbTickCadenceMixin must target ExperienceOrb");
+  assert.ok(orb.includes('method=["tick()V"]'), "must inject into tick()V");
+  assert.ok(orb.includes('value="HEAD"') && orb.includes("cancellable=true"), "HEAD inject must be cancellable");
+  assert.ok(orb.includes("ConstantValue: int 4"), "cadence constant must be 4");
+  assert.ok(orb.includes("framebudgetcompat/mixin/XpOrbTickCadenceMixin.age:I"), "must shadow age");
+  assert.ok(orb.includes("net/minecraft/world/entity/Entity.tickCount:I"), "must read Entity.tickCount (superclass field)");
+  assert.ok(!orb.includes("framebudgetcompat/mixin/XpOrbTickCadenceMixin.tickCount:I"), "must NOT @Shadow tickCount (not declared on ExperienceOrb)");
+  assert.ok(orb.includes("java/lang/Throwable"), "fail-open catch must be present");
+});
+
+test("frame-budget-compat: InfiniteBiomeRefillGateMixin gates infinite-biome refill to oceans at sea level (v1.6.4)", (t) => {
+  const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.InfiniteBiomeRefillGateMixin"], { encoding: "utf8" });
+  if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(jp.status, 0, jp.stderr);
+  const text = jp.stdout;
+  assert.ok(text.includes("traben.flowing_fluids.FFFluidUtils"), "must target FFFluidUtils");
+  assert.ok(text.includes('method=["matchInfiniteBiomes(Lnet/minecraft/core/Holder;)Z"]'), "must inject into matchInfiniteBiomes(Holder)Z");
+  assert.ok(text.includes('method=["isWithinInfiniteBiomeHeights(II)Z"]'), "must inject into isWithinInfiniteBiomeHeights(II)Z");
+  assert.ok((text.match(/value="RETURN"/g) ?? []).length >= 2, "both handlers must inject at RETURN");
+  assert.ok(text.includes("cancellable=true"), "RETURN injects must be cancellable to change the return value");
+  assert.ok(text.includes("net/minecraft/tags/BiomeTags.IS_OCEAN"), "ocean-only check must use BiomeTags.IS_OCEAN");
+  assert.ok(text.includes("net/minecraft/core/Holder.is:(Lnet/minecraft/tags/TagKey;)Z"), "must call Holder.is(TagKey)");
+  assert.ok(text.includes("java/lang/Throwable"), "fail-open catch must be present");
+  assert.ok(!text.includes("net/minecraft/tags/BiomeTags.IS_RIVER"), "rivers must not be accepted");
+  assert.ok(!text.includes("net/minecraft/tags/BiomeTags.IS_BEACH"), "beaches must not be accepted");
+});
+
+test("frame-budget-compat: client cadence mixins (v1.7.0) target the verified methods with HEAD cancellable + fail-open", (t) => {
+  const specs: Array<{ cls: string; target: string; method: string; uniqueField?: string }> = [
+    { cls: "ClientEntityTickCadenceMixin", target: "net/minecraft/client/multiplayer/ClientLevel", method: "tickNonPassenger(Lnet/minecraft/world/entity/Entity;)V" },
+    { cls: "BetterBreakingTickCadenceMixin", target: "dev.fallingcloud.betterbreaking.fx.EffectManager", method: "tick()V", uniqueField: "fbc$bbCalls:J" },
+    { cls: "AstralFxTickCadenceMixin", target: "com.astralrealms.client.fx.ElementSpellRenderer", method: "clientTick(Lnet/minecraft/client/Minecraft;)V", uniqueField: "fbc$astralCalls:J" },
+    { cls: "AdpotherSmogCadenceMixin", target: "com.endertech.minecraft.mods.adpother.renderers.Smog", method: "onAmbientParticleTick(Lnet/minecraft/client/multiplayer/ClientLevel;Lnet/minecraft/util/RandomSource;Lnet/minecraft/core/BlockPos;)V", uniqueField: "fbc$smogCalls:J" },
+    { cls: "Weather2TickCadenceMixin", target: "weather2.ClientTickHandler", method: "tick(Lnet/neoforged/neoforge/client/event/ClientTickEvent$Pre;)V", uniqueField: "fbc$weatherCalls:J" },
+    { cls: "VetturaDynamicLightsGridCadenceMixin", target: "com.antaurora.vettura.client.light.OccupancyGrid", method: "update(Lnet/minecraft/client/multiplayer/ClientLevel;DDDZ)V", uniqueField: "fbc$gridCalls:J" },
+  ];
+  for (const spec of specs) {
+    const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, `framebudgetcompat.mixin.${spec.cls}`], { encoding: "utf8" });
+    if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
+      t.skip("javap not on PATH");
+      return;
+    }
+    assert.equal(jp.status, 0, jp.stderr);
+    const text = jp.stdout;
+    assert.ok(text.includes(spec.target), `${spec.cls} must target ${spec.target}`);
+    assert.ok(text.includes(`method=["${spec.method}"]`), `${spec.cls} must inject into ${spec.method}`);
+    assert.ok(text.includes('value="HEAD"') && text.includes("cancellable=true"), `${spec.cls} HEAD inject must be cancellable`);
+    assert.ok(text.includes("java/lang/Throwable"), `${spec.cls} must catch Throwable (fail-open)`);
+    if (spec.uniqueField !== undefined) {
+      assert.ok(text.includes(spec.uniqueField), `${spec.cls} must keep a @Unique call counter ${spec.uniqueField}`);
+    }
+  }
+  const lvl = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.ClientEntityTickCadenceMixin"], { encoding: "utf8" });
+  assert.equal(lvl.status, 0, lvl.stderr);
+  assert.ok(lvl.stdout.includes("net/minecraft/world/entity/Entity.distanceToSqr"), "client cadence must use Entity.distanceToSqr");
+  assert.ok(lvl.stdout.includes("net/minecraft/world/entity/Entity.tickCount:I"), "client cadence must read Entity.tickCount");
+  assert.ok(lvl.stdout.includes("net/minecraft/world/entity/player/Player"), "client cadence must exempt Player instances");
+});
+
+test("frame-budget-compat: v1.8.0 items — TurboCulling cap 150->48, fluid budget 4 ms, BetterBreaking 1-in-3, GoalSelector 1-in-2, Spore particles 1-in-2", (t) => {
+  const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.TurboCullingRecheckMixin"], { encoding: "utf8" });
+  if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(jp.status, 0, jp.stderr);
+  const turbo = jp.stdout;
+  assert.ok(turbo.includes("intValue=150"), "TurboCullingRecheckMixin must modify the 150 constant");
+  assert.ok(turbo.includes("bipush        48"), "the 150 constant must become 48");
+  assert.ok(turbo.includes("intValue=6") && turbo.includes("bipush        12"), "the existing 6 -> 12 recheck patch stays");
+  const bj = spawnSync("javap", ["-p", "-c", "-cp", JAR, "framebudgetcompat.mixin.BetterBreakingTickCadenceMixin"], { encoding: "utf8" });
+  assert.equal(bj.status, 0, bj.stderr);
+  assert.ok(bj.stdout.includes("long 3l") && bj.stdout.includes("lrem"), "BetterBreaking cadence must be 1-in-3 (lrem 3)");
+  const gs = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.GoalSelectorTickCadenceMixin"], { encoding: "utf8" });
+  assert.equal(gs.status, 0, gs.stderr);
+  assert.ok(gs.stdout.includes("net/minecraft/world/entity/ai/goal/GoalSelector"), "GoalSelector mixin must target GoalSelector");
+  assert.ok(gs.stdout.includes('method=["tick()V"]') && gs.stdout.includes("cancellable=true"), "GoalSelector tick must be HEAD cancellable");
+  assert.ok(gs.stdout.includes("fbc$gsCalls:J"), "GoalSelector mixin must keep its @Unique counter");
+  for (const [cls, target] of [["SporeParticleTickCadenceMixin", "com.Harbinger.Spore.Particles.SporeParticle"], ["BloodParticleTickCadenceMixin", "com.Harbinger.Spore.Particles.BloodParticle"]] as const) {
+    const pj = spawnSync("javap", ["-p", "-v", "-cp", JAR, `framebudgetcompat.mixin.${cls}`], { encoding: "utf8" });
+    assert.equal(pj.status, 0, pj.stderr);
+    assert.ok(pj.stdout.includes(target), `${cls} must target ${target}`);
+    assert.ok(pj.stdout.includes('method=["tick()V"]') && pj.stdout.includes("cancellable=true"), `${cls} tick must be HEAD cancellable`);
+    assert.ok(pj.stdout.includes("java/lang/Throwable"), `${cls} must catch Throwable (fail-open)`);
+  }
+});
+
+test("frame-budget-compat: v1.9.0 section metadata cache + worker pool (bytecode)", (t) => {
+  const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.LevelChunkSectionMetaMixin"], { encoding: "utf8" });
+  if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(jp.status, 0, jp.stderr);
+  const sec = jp.stdout;
+  assert.ok(sec.includes("net/minecraft/world/level/chunk/LevelChunkSection"), "mixin must target LevelChunkSection");
+  assert.ok(sec.includes("implements framebudgetcompat.section.FbcSectionMeta"), "mixin must implement FbcSectionMeta");
+  assert.ok(sec.includes("method=[\"setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;\"]"), "must inject into setBlockState(IIILBlockState;)[BlockState]");
+  assert.ok(sec.includes("fbc$meta:[S"), "must hold a short[] fbc$meta field");
+  assert.ok(sec.includes("hasOnlyAir"), "must skip all-air sections");
+  assert.ok(sec.includes("MetaClassifier.classify"), "must classify cells with MetaClassifier");
+  assert.ok(sec.includes("java/lang/Throwable"), "fail-open catch must be present");
+  const mc = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.section.MetaClassifier"], { encoding: "utf8" });
+  assert.equal(mc.status, 0, mc.stderr);
+  const mct = mc.stdout;
+  assert.ok(mct.includes("net/minecraft/world/level/EmptyBlockGetter"), "classifier must use EmptyBlockGetter");
+  assert.ok(mct.includes("INSTANCE"), "classifier must read EmptyBlockGetter.INSTANCE");
+  assert.ok(mct.includes("net/minecraft/core/BlockPos"), "classifier must use BlockPos.ZERO");
+  assert.ok(mct.includes("getLightEmission"), "classifier must read getLightEmission");
+  assert.ok(mct.includes("hasBlockEntity"), "classifier must read hasBlockEntity");
+  assert.ok(!mct.includes("net/minecraft/world/level/Level"), "classifier must not reference Level");
+  const wp = spawnSync("javap", ["-p", "-c", "-cp", JAR, "framebudgetcompat.section.FbcWorkerPool"], { encoding: "utf8" });
+  assert.equal(wp.status, 0, wp.stderr);
+  const wpt = wp.stdout;
+  assert.ok(wpt.includes("availableProcessors"), "pool must size itself from availableProcessors()");
+  assert.ok(wpt.includes("setDaemon"), "pool threads must be daemon");
+  assert.ok(wpt.includes("AtomicReference"), "pool must use conflating AtomicReference slots");
+  assert.ok(wpt.includes("parkNanos"), "pool must idle with parkNanos");
+  assert.ok(!wpt.includes("synchronized"), "pool must not use synchronized");
+  assert.ok(!wpt.includes("Future") || !wpt.includes("Future.get"), "pool must not block on Future.get");
+  assert.ok(!wpt.includes("net/minecraft/world/level"), "worker pool must not reference Level");
+  assert.ok(!wpt.includes("org/lwjgl"), "worker pool must not call OpenGL");
+  const rd = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.TurboCullingMetaSolidMixin"], { encoding: "utf8" });
+  assert.equal(rd.status, 0, rd.stderr);
+  assert.ok(rd.stdout.includes("rayClear(Lnet/minecraft/client/multiplayer/ClientLevel;DDDDDD)Z"), "redirect must target rayClear");
+  assert.ok(rd.stdout.includes("isSolidRender"), "redirect must target isSolidRender");
+  assert.ok(rd.stdout.includes("FbcSectionMeta"), "redirect must read the section cache");
+  assert.ok(rd.stdout.includes("java/lang/Throwable"), "fail-open catch must be present");
+});
