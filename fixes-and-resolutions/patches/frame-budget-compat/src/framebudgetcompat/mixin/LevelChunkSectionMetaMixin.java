@@ -29,6 +29,7 @@ public abstract class LevelChunkSectionMetaMixin implements FbcSectionMeta {
     @Unique private volatile long[] fbc$solidBits;
     @Unique private volatile boolean fbc$built;
     @Unique private volatile boolean fbc$building;
+    @Unique private volatile int fbc$version;
 
     @Override
     public short[] fbc$meta() {
@@ -56,6 +57,7 @@ public abstract class LevelChunkSectionMetaMixin implements FbcSectionMeta {
             }
             this.fbc$meta = out;
             this.fbc$built = true;
+            this.fbc$version++;
             scheduleSolidBits(out);
             return out;
         } catch (Throwable ignored) {
@@ -71,6 +73,12 @@ public abstract class LevelChunkSectionMetaMixin implements FbcSectionMeta {
         this.fbc$meta = null;
         this.fbc$solidBits = null;
         this.fbc$built = false;
+        this.fbc$version++;
+    }
+
+    @Override
+    public int fbc$version() {
+        return this.fbc$version;
     }
 
     /** Worker job: derive the 64-long solid bitmask from the (immutable after publish) meta array. */
@@ -120,6 +128,7 @@ public abstract class LevelChunkSectionMetaMixin implements FbcSectionMeta {
         short[] m = this.fbc$meta;
         if (m != null) {
             m[(y << 8) | (z << 4) | x] = MetaClassifier.classify(state);
+            this.fbc$version++;
         }
     }
 

@@ -105,7 +105,7 @@ test("frame-budget-compat: jar sha matches registry and carries the governor + i
   }
   const modsToml = spawnSync("unzip", ["-p", JAR, "META-INF/neoforge.mods.toml"], { encoding: "utf8" });
   assert.equal(modsToml.status, 0, modsToml.stderr);
-  assert.ok(modsToml.stdout.includes('version="2.0.1"'), "mods.toml must declare version 2.0.1");
+  assert.ok(modsToml.stdout.includes(`version="2.1.0"`), "mods.toml must declare version 2.1.0");
   const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.FluidTickGovernorMixin"], { encoding: "utf8" });
   if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
     t.skip("javap not on PATH");
@@ -359,4 +359,62 @@ test("frame-budget-compat: v2.0.0 pathfinding metadata + celestech star-dome asy
   for (const c of ["framebudgetcompat/section/PathClassifier.class", "framebudgetcompat/section/FbcPathMeta.class", "framebudgetcompat/section/FbcRegionAccess.class", "framebudgetcompat/sky/CelestechSkyAsync.class", "framebudgetcompat/sky/SpritesAccess.class"]) {
     assert.ok(listing.stdout.split(/\r?\n/).includes(c), `jar must contain ${c}`);
   }
+});
+
+test("frame-budget-compat: v2.1.0 vettura occupancy async + fireClientTickPost cadence shims (bytecode)", (t) => {
+  const probe = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.VetturaOccupancyGridAsyncMixin"], { encoding: "utf8" });
+  if (probe.error !== undefined && (probe.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(probe.status, 0, probe.stderr);
+  const v = probe.stdout;
+  assert.ok(v.includes("com.antaurora.vettura.client.light.OccupancyGrid"), "must target Vettura OccupancyGrid");
+  assert.ok(v.includes('method=["build(J)V"]'), "must inject into build(J)V");
+  assert.ok(v.includes('method=["update(Lnet/minecraft/client/multiplayer/ClientLevel;DDDZ)V"]'), "must inject into update(ClientLevel,DDDZ)V");
+  assert.ok(v.includes('cancellable=true') && v.includes('value="HEAD"'), "build head inject must be HEAD cancellable");
+  assert.ok(v.includes('target="Lnet/minecraft/world/level/chunk/LevelChunkSection;getBlockState(III)Lnet/minecraft/world/level/block/state/BlockState;"'), "must redirect the build-loop getBlockState call");
+  assert.ok(v.includes("FbcVetturaGrid.setCurrent"), "must arm the worker kind array");
+  assert.ok(v.includes("FbcVetturaGrid.submit"), "must submit the worker job");
+  assert.ok(v.includes("fbc$version"), "must validate the section meta version");
+  for (const f of ["level", "flat", "minX", "minY", "minZ", "slotKey", "urgent", "queue"]) {
+    assert.ok(v.includes(`private ${f};`) || v.includes(`${f};`), `must shadow OccupancyGrid.${f}`);
+  }
+  assert.ok(v.includes("LongLinkedOpenHashSet"), "must shadow the urgent/queue sets by type");
+  assert.ok(v.includes("java/lang/Throwable"), "fail-open catch must be present");
+  const fg = spawnSync("javap", ["-p", "-c", "-cp", JAR, "framebudgetcompat.vettura.FbcVetturaGrid"], { encoding: "utf8" });
+  assert.equal(fg.status, 0, fg.stderr);
+  assert.ok(fg.stdout.includes("FbcWorkerPool.submit"), "grid work must run on FbcWorkerPool");
+  assert.ok(fg.stdout.includes("sipush        128") && fg.stdout.includes("saload"), "worker must read the section meta (short[]) and test the FALLBACK bit (128)");
+  assert.ok(!fg.stdout.includes("org/lwjgl"), "worker path must not call OpenGL");
+  assert.ok(!fg.stdout.includes("net/minecraft/world/level/Level"), "worker path must not touch a live Level");
+  const meta = spawnSync("javap", ["-p", "-cp", JAR, "framebudgetcompat.section.FbcSectionMeta"], { encoding: "utf8" });
+  assert.equal(meta.status, 0, meta.stderr);
+  assert.ok(meta.stdout.includes("int fbc$version()"), "FbcSectionMeta must expose the version counter");
+  const sec = spawnSync("javap", ["-p", "-cp", JAR, "framebudgetcompat.mixin.LevelChunkSectionMetaMixin"], { encoding: "utf8" });
+  assert.equal(sec.status, 0, sec.stderr);
+  assert.ok(sec.stdout.includes("volatile int fbc$version;"), "LevelChunkSectionMetaMixin must hold the version field");
+  assert.ok(sec.stdout.includes("public int fbc$version()"), "LevelChunkSectionMetaMixin must implement fbc$version()");
+  const cadence: Array<{ cls: string; target: string; method: string }> = [
+    { cls: "JadeTickCadenceMixin", target: "snownee.jade.overlay.WailaTickHandler", method: 'method=["tickClient()V"]' },
+    { cls: "RecruitsMapTickCadenceMixin", target: "com.talhanation.recruits.client.events.ClientPlayerEvents", method: 'method=["onClientTick(Lnet/neoforged/neoforge/client/event/ClientTickEvent$Post;)V"]' },
+    { cls: "DynamicCrosshairTickCadenceMixin", target: "mod.crend.dynamiccrosshair.component.CrosshairHandler", method: 'method=["tick()V"]' },
+    { cls: "PunchyIdlePoseCadenceMixin", target: "punchy.client.state.IdlePoseStateMachine", method: 'method=["tick(Lnet/minecraft/client/Minecraft;)V"]' },
+  ];
+  for (const c of cadence) {
+    const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, `framebudgetcompat.mixin.${c.cls}`], { encoding: "utf8" });
+    assert.equal(jp.status, 0, jp.stderr);
+    assert.ok(jp.stdout.includes(c.target), `${c.cls} must target ${c.target}`);
+    assert.ok(jp.stdout.includes(c.method), `${c.cls} must inject into ${c.method}`);
+    assert.ok(jp.stdout.includes('value="HEAD"') && jp.stdout.includes("cancellable=true"), `${c.cls} must be HEAD cancellable`);
+    assert.ok(jp.stdout.includes("java/lang/Throwable"), `${c.cls} must fail open`);
+    assert.ok(jp.stdout.includes("lconst_1") && jp.stdout.includes("land"), `${c.cls} must be a 1-in-2 cadence (lconst_1 + land)`);
+  }
+  const mj = spawnSync("unzip", ["-p", JAR, "framebudgetcompat.mixins.json"], { encoding: "utf8" });
+  assert.equal(mj.status, 0, mj.stderr);
+  for (const n of ["VetturaOccupancyGridAsyncMixin", "JadeTickCadenceMixin", "RecruitsMapTickCadenceMixin", "DynamicCrosshairTickCadenceMixin", "PunchyIdlePoseCadenceMixin"]) {
+    assert.ok(mj.stdout.includes(`"${n}"`), `mixins.json must list ${n}`);
+  }
+  const modsToml = spawnSync("unzip", ["-p", JAR, "META-INF/neoforge.mods.toml"], { encoding: "utf8" });
+  assert.ok(modsToml.stdout.includes('version="2.1.0"'), "mods.toml must declare version 2.1.0");
 });

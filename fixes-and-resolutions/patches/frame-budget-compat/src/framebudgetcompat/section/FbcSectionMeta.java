@@ -12,4 +12,11 @@ public interface FbcSectionMeta {
 
     /** Drops the cache; the next fbc$meta() rebuilds. */
     void fbc$invalidate();
+
+    /**
+     * Monotonic counter bumped on every meta build, single-cell write and invalidate. v2.1.0:
+     * lets the Vettura occupancy worker result be checked against the section it was computed
+     * from (a result computed from an older version is discarded and resubmitted).
+     */
+    int fbc$version();
 }

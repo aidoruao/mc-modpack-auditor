@@ -22,7 +22,12 @@
     "TurboCullingMetaSolidMixin",
     "CelestechDibujoCieloMixin",
     "CelestechSpritesAccessorMixin",
-    "CelestechCampoEstelarMixin"
+    "CelestechCampoEstelarMixin",
+    "VetturaOccupancyGridAsyncMixin",
+    "JadeTickCadenceMixin",
+    "RecruitsMapTickCadenceMixin",
+    "DynamicCrosshairTickCadenceMixin",
+    "PunchyIdlePoseCadenceMixin"
   ],
   "injectors": {
     "defaultRequire": 1
