@@ -14,3 +14,6 @@ fixes-and-resolutions/patches/frame-budget-compat/build/sources.txt
 local/patterns.json
 local/registry.json
 local/patches/
+
+companion-mod/companion-ai/build/classes/
+companion-mod/companion-ai/build/sources.txt
