@@ -105,7 +105,7 @@ test("frame-budget-compat: jar sha matches registry and carries the governor + i
   }
   const modsToml = spawnSync("unzip", ["-p", JAR, "META-INF/neoforge.mods.toml"], { encoding: "utf8" });
   assert.equal(modsToml.status, 0, modsToml.stderr);
-  assert.ok(modsToml.stdout.includes('version="1.9.0"'), "mods.toml must declare version 1.9.0");
+  assert.ok(modsToml.stdout.includes('version="2.0.0"'), "mods.toml must declare version 2.0.0");
   const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.FluidTickGovernorMixin"], { encoding: "utf8" });
   if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
     t.skip("javap not on PATH");
@@ -273,4 +273,89 @@ test("frame-budget-compat: v1.9.0 section metadata cache + worker pool (bytecode
   assert.ok(rd.stdout.includes("isSolidRender"), "redirect must target isSolidRender");
   assert.ok(rd.stdout.includes("FbcSectionMeta"), "redirect must read the section cache");
   assert.ok(rd.stdout.includes("java/lang/Throwable"), "fail-open catch must be present");
+});
+
+test("frame-budget-compat: v2.0.0 pathfinding metadata + celestech star-dome async (bytecode)", (t) => {
+  const probe = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.PathfindingContextMetaMixin"], { encoding: "utf8" });
+  if (probe.error !== undefined && (probe.error as NodeJS.ErrnoException).code === "ENOENT") {
+    t.skip("javap not on PATH");
+    return;
+  }
+  assert.equal(probe.status, 0, probe.stderr);
+  const pc = probe.stdout;
+  assert.ok(pc.includes("net/minecraft/world/level/pathfinder/PathfindingContext"), "mixin must target PathfindingContext");
+  assert.ok(pc.includes('method=["getPathTypeFromState(III)Lnet/minecraft/world/level/pathfinder/PathType;"]'), "must inject into getPathTypeFromState(III)");
+  assert.ok(pc.includes('value="HEAD"') && pc.includes("cancellable=true"), "HEAD inject must be cancellable");
+  assert.ok(pc.includes("FbcPathMeta.pathTypeAt"), "must read the section path metadata");
+  assert.ok(pc.includes("net/minecraft/world/level/CollisionGetter") && pc.includes("MutableBlockPos.set"), "must shadow level and update mutablePos");
+  assert.ok(pc.includes("java/lang/Throwable"), "fail-open catch must be present");
+  const wk = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.WalkNodeEvaluatorMetaMixin"], { encoding: "utf8" });
+  assert.equal(wk.status, 0, wk.stderr);
+  assert.ok(wk.stdout.includes("net/minecraft/world/level/pathfinder/WalkNodeEvaluator"), "must target WalkNodeEvaluator");
+  assert.ok(wk.stdout.includes('method=["checkNeighbourBlocks(Lnet/minecraft/world/level/pathfinder/PathfindingContext;IIILnet/minecraft/world/level/pathfinder/PathType;)Lnet/minecraft/world/level/pathfinder/PathType;"]'), "must inject into checkNeighbourBlocks");
+  assert.ok(wk.stdout.includes('value="HEAD"') && wk.stdout.includes("cancellable=true"), "checkNeighbourBlocks inject must be HEAD cancellable");
+  assert.ok(wk.stdout.includes("FbcPathMeta.checkNeighbourBlocks"), "must use the metadata neighbour scan");
+  assert.ok(wk.stdout.includes("java/lang/Throwable"), "fail-open catch must be present");
+  const rg = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.PathNavigationRegionAccessMixin"], { encoding: "utf8" });
+  assert.equal(rg.status, 0, rg.stderr);
+  assert.ok(rg.stdout.includes("net/minecraft/world/level/PathNavigationRegion"), "must target PathNavigationRegion");
+  assert.ok(rg.stdout.includes("framebudgetcompat/section/FbcRegionAccess"), "must implement FbcRegionAccess");
+  assert.ok(rg.stdout.includes("fbc$sectionAt") && rg.stdout.includes("ChunkAccess.getSection"), "must read the region chunk grid section");
+  for (const f of ["centerX", "centerZ", "chunks"]) assert.ok(rg.stdout.includes(f), `must shadow PathNavigationRegion.${f}`);
+  assert.ok(!rg.stdout.includes("EmptyLevelChunk"), "must not allocate EmptyLevelChunk");
+
+  const mc = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.section.MetaClassifier"], { encoding: "utf8" });
+  assert.equal(mc.status, 0, mc.stderr);
+  assert.ok(mc.stdout.includes("PATH_SHIFT") && mc.stdout.includes("PATH_MASK"), "classifier must define the path metadata bits");
+  assert.ok(mc.stdout.includes("PathClassifier.ordinalPlusOne"), "classifier must fill the path ordinal bits");
+  assert.ok(mc.stdout.includes("ConcurrentHashMap"), "classifier memoises per BlockState");
+  assert.ok(!mc.stdout.includes("net/minecraft/world/level/Level"), "classifier must not reference Level");
+  const pcl = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.section.PathClassifier"], { encoding: "utf8" });
+  assert.equal(pcl.status, 0, pcl.stderr);
+  for (const needle of ["BlockTags.TRAPDOORS", "BlockTags.FENCES", "FluidTags.LAVA", "FluidTags.WATER", "DoorBlock", "BaseRailBlock", "LeavesBlock", "FenceGateBlock", "NodeEvaluator.isBurningBlock", "getBlockPathType", "getAdjacentBlockPathType", "isBurning", "ClassValue"]) {
+    assert.ok(pcl.stdout.includes(needle), `PathClassifier must mirror the NeoForge path rules (${needle})`);
+  }
+  assert.ok(!pcl.stdout.includes("net/minecraft/world/level/Level"), "PathClassifier must be BlockState-only");
+  const fm = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.section.FbcPathMeta"], { encoding: "utf8" });
+  assert.equal(fm.status, 0, fm.stderr);
+  for (const needle of ["LandPathNodeTypesRegistry", "NODE_TYPES", "DANGER_OTHER", "DANGER_FIRE", "WATER_BORDER", "DAMAGE_CAUTIOUS", "FbcRegionAccess"]) {
+    assert.ok(fm.stdout.includes(needle), `FbcPathMeta must guard/route on ${needle}`);
+  }
+  const lcs = spawnSync("javap", ["-p", "-c", "-v", "-cp", JAR, "framebudgetcompat.mixin.LevelChunkSectionMetaMixin"], { encoding: "utf8" });
+  assert.equal(lcs.status, 0, lcs.stderr);
+  assert.ok(lcs.stdout.includes("fbc$onSetBlockStateFlagged") && lcs.stdout.includes("setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)"), "5-arg setBlockState must be covered");
+  assert.ok(lcs.stdout.includes("read(Lnet/minecraft/network/FriendlyByteBuf;)V"), "section read(FriendlyByteBuf) must invalidate the cache");
+  assert.ok(!lcs.stdout.includes("CallbackInfoReturnable.getReturnValue"), "v2.0.0 must classify the NEW state, not the returned previous state");
+
+  const dc = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.CelestechDibujoCieloMixin"], { encoding: "utf8" });
+  assert.equal(dc.status, 0, dc.stderr);
+  assert.ok(dc.stdout.includes("com/crist/celestech/cliente/cielo/DibujoCielo"), "must target celestech DibujoCielo");
+  assert.ok(dc.stdout.includes("sprites(Lorg/joml/Matrix4f;Lorg/joml/Matrix4f;Ljava/util/function/Consumer;)V"), "must target DibujoCielo.sprites(Matrix4f,Matrix4f,Consumer)");
+  assert.ok(dc.stdout.includes("Ljava/util/function/Consumer;accept(Ljava/lang/Object;)V"), "must redirect Consumer.accept");
+  assert.ok(dc.stdout.includes("DibujoCielo$Sprites;capas:Ljava/util/List;") && dc.stdout.includes("DibujoCielo$Sprites;m:Lorg/joml/Matrix4f;"), "must redirect capas and m fields");
+  assert.ok(dc.stdout.includes("org/spongepowered/asm/mixin/injection/Coerce"), "field redirect handler must @Coerce the package-private owner");
+  const sa = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.CelestechSpritesAccessorMixin"], { encoding: "utf8" });
+  assert.equal(sa.status, 0, sa.stderr);
+  assert.ok(sa.stdout.includes("DibujoCielo$Sprites") && sa.stdout.includes("Accessor") && sa.stdout.includes("SpritesAccess"), "must expose package-private Sprites fields via @Accessor");
+  const ce = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.CelestechCampoEstelarMixin"], { encoding: "utf8" });
+  assert.equal(ce.status, 0, ce.stderr);
+  assert.ok(ce.stdout.includes("com.crist.celestech.cliente.cielo.CampoEstelar"), "must target celestech CampoEstelar");
+  assert.ok(ce.stdout.includes("pintarEstrella(Lcom/crist/celestech/cliente/cielo/DibujoCielo$Sprites;Lnet/minecraft/world/phys/Vec3;FFFFFIBFFF)V"), "must redirect packActivo in pintarEstrella");
+  assert.ok(ce.stdout.includes("viaLactea(Lcom/crist/celestech/cliente/cielo/DibujoCielo$Sprites;Lorg/joml/Matrix3f;Lorg/joml/Matrix4f;FFF)V"), "must redirect packActivo in viaLactea");
+  assert.ok(ce.stdout.includes("lambda$dibujar$1(") && ce.stdout.includes("Lnet/minecraft/client/multiplayer/ClientLevel;getRainLevel(F)F"), "must redirect getRainLevel in lambda$dibujar$1");
+  const sk = spawnSync("javap", ["-p", "-c", "-cp", JAR, "framebudgetcompat.sky.CelestechSkyAsync"], { encoding: "utf8" });
+  assert.equal(sk.status, 0, sk.stderr);
+  assert.ok(sk.stdout.includes("FbcWorkerPool.submit"), "star generation must run on FbcWorkerPool");
+  assert.ok(sk.stdout.includes("CompatShaders.packActivo"), "must pre-capture packActivo on the render thread");
+  assert.ok(sk.stdout.includes("getRainLevel"), "must pre-capture rain level on the render thread");
+  assert.ok(!sk.stdout.includes("org/lwjgl"), "worker path must not call OpenGL");
+  const mj = spawnSync("unzip", ["-p", JAR, "framebudgetcompat.mixins.json"], { encoding: "utf8" });
+  assert.equal(mj.status, 0, mj.stderr);
+  for (const name of ["PathfindingContextMetaMixin", "WalkNodeEvaluatorMetaMixin", "PathNavigationRegionAccessMixin", "CelestechDibujoCieloMixin", "CelestechSpritesAccessorMixin", "CelestechCampoEstelarMixin"]) {
+    assert.ok(mj.stdout.includes(`"${name}"`), `mixins.json must list ${name}`);
+  }
+  const listing = spawnSync("unzip", ["-Z1", JAR], { encoding: "utf8" });
+  for (const c of ["framebudgetcompat/section/PathClassifier.class", "framebudgetcompat/section/FbcPathMeta.class", "framebudgetcompat/section/FbcRegionAccess.class", "framebudgetcompat/sky/CelestechSkyAsync.class", "framebudgetcompat/sky/SpritesAccess.class"]) {
+    assert.ok(listing.stdout.split(/\r?\n/).includes(c), `jar must contain ${c}`);
+  }
 });

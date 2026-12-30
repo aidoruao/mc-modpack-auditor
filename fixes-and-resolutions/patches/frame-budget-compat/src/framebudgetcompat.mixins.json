@@ -19,7 +19,10 @@
     "VetturaDynamicLightsGridCadenceMixin",
     "SporeParticleTickCadenceMixin",
     "BloodParticleTickCadenceMixin",
-    "TurboCullingMetaSolidMixin"
+    "TurboCullingMetaSolidMixin",
+    "CelestechDibujoCieloMixin",
+    "CelestechSpritesAccessorMixin",
+    "CelestechCampoEstelarMixin"
   ],
   "injectors": {
     "defaultRequire": 1
@@ -31,6 +34,9 @@
     "XpOrbTickCadenceMixin",
     "InfiniteBiomeRefillGateMixin",
     "GoalSelectorTickCadenceMixin",
-    "LevelChunkSectionMetaMixin"
+    "LevelChunkSectionMetaMixin",
+    "PathNavigationRegionAccessMixin",
+    "PathfindingContextMetaMixin",
+    "WalkNodeEvaluatorMetaMixin"
   ]
 }

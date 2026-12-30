@@ -91,15 +91,48 @@ public abstract class LevelChunkSectionMetaMixin implements FbcSectionMeta {
         }
     }
 
+    /**
+     * v2.0.0 fix: setBlockState returns the PREVIOUS state (PalettedContainer.getAndSet); the
+     * cell must be classified from the NEW state parameter (the v1.9.0 handler classified
+     * cir.getReturnValue() and left every changed cell stale).
+     */
     @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;)Lnet/minecraft/world/level/block/state/BlockState;", at = @At("RETURN"))
     private void fbc$onSetBlockState(int x, int y, int z, BlockState state, CallbackInfoReturnable<BlockState> cir) {
         try {
-            short[] m = this.fbc$meta;
-            if (m != null) {
-                m[(y << 8) | (z << 4) | x] = MetaClassifier.classify(cir.getReturnValue());
-            }
+            this.fbc$writeCell(x, y, z, state);
         } catch (Throwable ignored) {
             // fail-open: the cache will be rebuilt on next invalidation
+        }
+    }
+
+    /** Direct 5-arg setBlockState(int,int,int,BlockState,boolean) callers (not via the 4-arg delegate). */
+    @Inject(method = "setBlockState(IIILnet/minecraft/world/level/block/state/BlockState;Z)Lnet/minecraft/world/level/block/state/BlockState;", at = @At("RETURN"))
+    private void fbc$onSetBlockStateFlagged(int x, int y, int z, BlockState state, boolean flag, CallbackInfoReturnable<BlockState> cir) {
+        try {
+            this.fbc$writeCell(x, y, z, state);
+        } catch (Throwable ignored) {
+            // fail-open
+        }
+    }
+
+    @Unique
+    private void fbc$writeCell(int x, int y, int z, BlockState state) {
+        short[] m = this.fbc$meta;
+        if (m != null) {
+            m[(y << 8) | (z << 4) | x] = MetaClassifier.classify(state);
+        }
+    }
+
+    /**
+     * Client chunk re-send: LevelChunk#replaceWithPacketData calls LevelChunkSection#read on
+     * the existing section objects, replacing their PalettedContainer contents in place. v2.0.0.
+     */
+    @Inject(method = "read(Lnet/minecraft/network/FriendlyByteBuf;)V", at = @At("RETURN"))
+    private void fbc$onRead(net.minecraft.network.FriendlyByteBuf buf, org.spongepowered.asm.mixin.injection.callback.CallbackInfo ci) {
+        try {
+            this.fbc$invalidate();
+        } catch (Throwable ignored) {
+            // fail-open
         }
     }
 }
