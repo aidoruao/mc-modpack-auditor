@@ -539,3 +539,11 @@ shader-on frame cost (after_level gap) — a future sensor/resolver would need i
 - **Applied:** `mods/frame-budget-compat-1.0.0.jar` `96ee62bd…` → `e31e45eb…`; backup `.bak.20261230T210026Z` = v2.0.0 (`96ee62bd…`); `state.json` applied 29 (spore-path-throttle re-copied, identical sha, no-op; backup `.bak.20261230T210026Z`).
 - **Tests:** `tests/frame_budget_compat.test.ts` 10/10 (exact `FFZFFL...` selector now asserted), `tests/mixin_targets.test.ts` 1/1 (all 30 mixins resolve), `npm test` 72/72, `./verify.sh` 24/24 exit 0, `tsc --noEmit` exit 0.
 - **Not verified:** the next launch (only static checks this round).
+
+## Fix 6 update — frame-budget-compat v2.0.1 verified in-game (2026-12-30 16:14 profile)
+
+- 12A_BENCH (`12A_BENCH.bak.20261230T204757Z`), night, fb 1536x864, shaders off; `Frame Budget Compat 2.0.1`; six new mixins applied; 0 mixin apply failures.
+- `profile-2026-12-30_16.14.11.sparkprofile` sha256 `1451c8da…760`, 1,156 ticks (19.27 TPS), 51 threads.
+- v1.9.0 → v2.0.1: `tickServer` 57.51 → **47.46 ms/tick** (target < 50 ✓); `PathNavigation#createPath` 26.18 → 9.64; `PathFinder#findPath` 11.14 → 3.54; `checkNeighbourBlocks` 3.34 → 0.46; `getBlockState(ctx)` 1.25 → 0.01; `FbcPathMeta` 0.63 (hit); `CampoEstelar#dibujar` 2.30 → 0.46 ms/tick (render per frame 1.64 → 0.24; worker 3.26 ms/tick across lanes); `GameRenderer#render` per frame 25.1 → 16.0; `Minecraft#tick` 14.3 → 9.4; frame median 41.5 → 27.5 ms (RENDER_FORENSICS median fps 24.1 → 36.4 in the capture window; 61–111 fps after the profiler stopped; the 15 fps readings before focus are the TurboFPS unfocused cap).
+- Audit re-run: `audit-report.md` `3139f20d…f5e57e`, `audit-report.json` `1bd82e7a…cffa` (deterministic, 2 runs); prior pair `audit-report.20261230T1440.*`; report `reports/forensics/v201-profile-20261230.md`.
+- Note: spark `number_of_ticks` is the server tick count; earlier "ms/frame" render numbers were ms per server tick (×0.713 for 14:38, ×0.529 for 16:14 gives per-frame).
