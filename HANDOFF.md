@@ -852,3 +852,8 @@ Goal: one data-driven policy keyed on SpatialSnapshot + needs, so other modpacks
 - 17:26:07 log: `Nonobo472 has died. Your dynasty has ended.` (hardcore world, death at 1260,57,-394, Realistic Death advancement). No crash (newest crash-report still 15:49).
 - Patched `saves/12A_BENCH.bak.20261230T204757Z` (game closed; backups `level.dat.bak.20261230T223048Z`, `playerdata/…dat.bak.20261230T223048Z`): level `hardcore` 1→0, `allowCommands` 0→1, `GameType` 0→1, `DayTime` 21975→**14000**; player `Health` 0→20, `DeathTime` 4289→0, `playerGameType` 0→1, `Air` 0→300, `Invulnerable` 0→1, abilities `instabuild/mayfly/invulnerable` 0→1. Inventory was emptied by death (0 slots) — creative, no items needed for profiling.
 - Night window (star dome `noche`≥0.9): DayTime 13137–22863; 14000 gives ~7.4 min full night at 20 TPS. `flowing_fluids`/configs untouched.
+
+## 89. 2026-12-30 18:55 — v2.1.0 second capture (profile 18.55.50): the scripted capture ran in a heavy moving scene, not steady state
+
+- `profile-2026-12-30_18.55.50.sparkprofile` sha256 `0c565ef9…dc3`, 590 ticks = 9.8 TPS; Can't keep up 18.1 s / 11.3 s inside the window; ParticleEngine#tick 18.3 (SporeParticle 5.9, CampfireSmoke 5.8, FireworkSpark 2.25), PalettedContainer#get 12.25 render (collision sweeper 6.8 = player/entities moving), PunchyClient 4.2, tickServer 188. v2.1.0 code not hot (worker 0.18 idle, OccupancyGrid#update 0.40, build self 0.18, star dome 0.47).
+- Report `reports/forensics/v210-profile2-20261230.md` (+ Windows). Next clean capture: stationary, no campfire/fireworks/spore particles, no movement, F3 closed, wait for `Can't keep up` to stop >30 s.
