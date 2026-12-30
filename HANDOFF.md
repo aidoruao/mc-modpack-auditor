@@ -846,3 +846,9 @@ Goal: one data-driven policy keyed on SpatialSnapshot + needs, so other modpacks
 - Latest session (16:58 join → 17:02:58 close, 12A_BENCH.bak.20261230T204757Z, fb 1536x793, shaders off): **no crash report** (newest is 15:49), clean exit (JEI stopping). RENDER_FORENSICS FRAME after join: 75 records, **median 90.9 fps, max 123.9, min 0.1 (early join), ms median 11.0**; 90–118 fps sustained 17:02:31–17:02:57. v2.1.0 steady-state in range of the 80–100 target. No spark profile was taken in this session (`config/spark` newest = 16.49.14).
 - World `saves/12A_BENCH.bak.20261230T204757Z/level.dat`: `DayTime` 381916 (mod 21916) → **17000** (in-game ~23:20; full night `noche`=1.0 from 13137 to 22863 per `DimensionType.timeOfDay` curve; star dome `noche`≥0.02 for DayTime 11658–23999). Backup `level.dat.bak.20261230T220508Z`. Other fields unchanged (`allowCommands 0`, `hardcore 1`, `Time 268932`).
 - Next: launch 12A_BENCH.bak.20261230T204757Z, stand still ~2 min until `Can't keep up!` stops, F3 closed, focused, `/spark profiler start --timeout 60 --save-to-file --thread *`.
+
+## 88. 2026-12-30 22:30 — bench player died (hardcore, 17:26) → respawn patched to creative; world at night
+
+- 17:26:07 log: `Nonobo472 has died. Your dynasty has ended.` (hardcore world, death at 1260,57,-394, Realistic Death advancement). No crash (newest crash-report still 15:49).
+- Patched `saves/12A_BENCH.bak.20261230T204757Z` (game closed; backups `level.dat.bak.20261230T223048Z`, `playerdata/…dat.bak.20261230T223048Z`): level `hardcore` 1→0, `allowCommands` 0→1, `GameType` 0→1, `DayTime` 21975→**14000**; player `Health` 0→20, `DeathTime` 4289→0, `playerGameType` 0→1, `Air` 0→300, `Invulnerable` 0→1, abilities `instabuild/mayfly/invulnerable` 0→1. Inventory was emptied by death (0 slots) — creative, no items needed for profiling.
+- Night window (star dome `noche`≥0.9): DayTime 13137–22863; 14000 gives ~7.4 min full night at 20 TPS. `flowing_fluids`/configs untouched.
