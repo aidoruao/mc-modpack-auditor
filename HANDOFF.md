@@ -833,3 +833,10 @@ Goal: one data-driven policy keyed on SpatialSnapshot + needs, so other modpacks
 - **Tests/gates:** `tests/frame_budget_compat.test.ts` 11/11 (new v2.1.0 test), `tests/mixin_targets.test.ts` 1/1 (all 34 mixins resolve, new selectors against runtime jars), `npm test` 73/73, `./verify.sh` 24/24 exit 0, `tsc --noEmit` 0.
 - **Reports:** `reports/forensics/v210-build-20261230.md` (+ Windows copies/`REPORT_v2.1.0_...`); README sha → 2.1.0; MANIFEST entry.
 - **Not verified:** the next launch. Watch: `Frame Budget Compat 2.1.0`, 5 new `Mixing …` lines, 0 failures; Vettura new-section lag; Jade tooltip/crosshair/map 10 Hz; F3 closed in the next capture. Rollback `.bak.20261230T213136Z`.
+
+## 86. 2026-12-30 16:49 — v2.1.0 launch check (profile 16.49.14, chunk-streaming scenario)
+
+- v2.1.0 loaded clean: `Frame Budget Compat 2.1.0` latest.log:437, 5 new mixins applied (debug.log 6736/8284/14248/14301/14309), 0 failures. F3 closed (`DebugScreenOverlay#render` 0).
+- `reports/forensics/profile-2026-12-30_16.49.14.sparkprofile` sha256 `77926628…b105`, 703 ticks = 11.7 TPS, 10.7 MB. Capture began 1.5 min after join (16:46:30) during chunk streaming: `Can't keep up! 13708 ms` (16:48:35), `8355 ms` (16:48:58); RENDER_FORENSICS FRAME 9.8–25.6 fps, median 13.0; setupTerrain 11.3 ms/tick (v2.0.1 3.46), tickEntities 11.4 (5.0), fireClientTickPost 10.9 (5.37), tickServer 73.4 (47.5), lithium collision sweeper 7.2 (4.24). Scenario, not steady state.
+- v2.1.0 targets active: `OccupancyGrid#update` 1.14 → 0.42 ms/tick (`build` self 1.03 → 0.18, `fbc$fastState` 0.09, `fbc$buildHead` 0.05, `FbcVetturaGrid#submit` 0.03), `DynamicLights#stage` 1.22 → 0.51, `IdlePoseStateMachine#tick` 0.35 → 0.15, fbc-worker 1.96 (celestech) + 0.45 (vettura) ms/tick. `fbc$meta` build 0.01, `MetaClassifier#classify` 0.01 (no meta-build hotspot).
+- Report `reports/forensics/v210-profile-20261230.md` (+ Windows `REPORT_v2.1.0_profile_20261230.md` + forensics/ copy + profile). Next: clean steady-state capture ~2 min after join.
