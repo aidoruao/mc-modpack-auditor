@@ -105,7 +105,7 @@ test("frame-budget-compat: jar sha matches registry and carries the governor + i
   }
   const modsToml = spawnSync("unzip", ["-p", JAR, "META-INF/neoforge.mods.toml"], { encoding: "utf8" });
   assert.equal(modsToml.status, 0, modsToml.stderr);
-  assert.ok(modsToml.stdout.includes('version="2.0.0"'), "mods.toml must declare version 2.0.0");
+  assert.ok(modsToml.stdout.includes('version="2.0.1"'), "mods.toml must declare version 2.0.1");
   const jp = spawnSync("javap", ["-p", "-v", "-cp", JAR, "framebudgetcompat.mixin.FluidTickGovernorMixin"], { encoding: "utf8" });
   if (jp.error !== undefined && (jp.error as NodeJS.ErrnoException).code === "ENOENT") {
     t.skip("javap not on PATH");
@@ -342,7 +342,8 @@ test("frame-budget-compat: v2.0.0 pathfinding metadata + celestech star-dome asy
   assert.ok(ce.stdout.includes("com.crist.celestech.cliente.cielo.CampoEstelar"), "must target celestech CampoEstelar");
   assert.ok(ce.stdout.includes("pintarEstrella(Lcom/crist/celestech/cliente/cielo/DibujoCielo$Sprites;Lnet/minecraft/world/phys/Vec3;FFFFFIBFFF)V"), "must redirect packActivo in pintarEstrella");
   assert.ok(ce.stdout.includes("viaLactea(Lcom/crist/celestech/cliente/cielo/DibujoCielo$Sprites;Lorg/joml/Matrix3f;Lorg/joml/Matrix4f;FFF)V"), "must redirect packActivo in viaLactea");
-  assert.ok(ce.stdout.includes("lambda$dibujar$1(") && ce.stdout.includes("Lnet/minecraft/client/multiplayer/ClientLevel;getRainLevel(F)F"), "must redirect getRainLevel in lambda$dibujar$1");
+  assert.ok(ce.stdout.includes("lambda$dibujar$1(FLorg/joml/Matrix3f;Lorg/joml/Matrix4f;FFZFFLnet/minecraft/client/multiplayer/ClientLevel;FFFDLnet/minecraft/world/phys/Vec3;Lcom/crist/celestech/cliente/cielo/DibujoCielo$Sprites;)V"), "must carry the exact lambda$dibujar$1 descriptor (v2.0.1 hotfix: FFZFFL, not FFZL)");
+  assert.ok(ce.stdout.includes("Lnet/minecraft/client/multiplayer/ClientLevel;getRainLevel(F)F"), "must redirect getRainLevel in lambda$dibujar$1");
   const sk = spawnSync("javap", ["-p", "-c", "-cp", JAR, "framebudgetcompat.sky.CelestechSkyAsync"], { encoding: "utf8" });
   assert.equal(sk.status, 0, sk.stderr);
   assert.ok(sk.stdout.includes("FbcWorkerPool.submit"), "star generation must run on FbcWorkerPool");
