@@ -1,0 +1,2 @@
+/home/idor/mc-modpack-auditor/fixes-and-resolutions/patches/tacdefense-target-fix/src/tacdefensetargetfix/mixin/DefenseTurretTargetMixin.java
+/home/idor/mc-modpack-auditor/fixes-and-resolutions/patches/tacdefense-target-fix/src/tacdefensetargetfix/mixin/TacticalK9TargetMixin.java

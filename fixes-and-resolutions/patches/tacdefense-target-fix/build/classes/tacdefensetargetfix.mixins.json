@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "tacdefensetargetfix.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "DefenseTurretTargetMixin",
+    "TacticalK9TargetMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

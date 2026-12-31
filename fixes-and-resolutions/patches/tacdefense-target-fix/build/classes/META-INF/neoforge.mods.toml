@@ -1,0 +1,19 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="tacdefense_target_fix"
+version="1.0.0"
+displayName="TacDefense Target Fix"
+description='''Military Base Defenses & Tactical K9 Units 1.0.0: widens the turret target predicate and the Tactical K9 NearestAttackableTargetGoal from Monster to Enemy (Monster implements Enemy), so hostile mobs that implement Enemy without extending Monster (Fungal Infection: Spore Infected/Organoid/EvolvedInfected, and other modded enemies) are targeted. Keeps the mod's own exclusion list (turrets/K9/structures) and line-of-sight check. Fail-open.'''
+
+[[dependencies.tacdefense_target_fix]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.0,)"
+    ordering="NONE"
+    side="BOTH"
+
+[[mixins]]
+config="tacdefensetargetfix.mixins.json"
