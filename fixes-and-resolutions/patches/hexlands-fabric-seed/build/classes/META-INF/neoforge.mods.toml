@@ -14,3 +14,6 @@ description='''HexLands 6.0.0 on NeoForge+Connector: copies the Fabric biome-api
     versionRange="[21.1.0,)"
     ordering="NONE"
     side="CLIENT"
+
+[[mixins]]
+config="hexlandsfabricseed.mixins.json"

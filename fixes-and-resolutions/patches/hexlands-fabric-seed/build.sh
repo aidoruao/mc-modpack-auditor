@@ -2,9 +2,10 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MC_LIBRARIES="${MC_LIBRARIES:-/mnt/c/Users/Aidor/curseforge/minecraft/Install/libraries}"
+HEXLANDS_MODS="${HEXLANDS_MODS:-/mnt/c/Users/Aidor/curseforge/minecraft/Instances/neoforge 1.21.1 Hoctopus Modpack 12-20-26 HEXLANDS VERSION/mods}"
 BUILD="$HERE/build"; CLASSES="$BUILD/classes"
 JAR="$BUILD/hexlands-fabric-seed-1.0.0.jar"
-CP="$(ls "$MC_LIBRARIES"/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-client.jar):$(ls "$MC_LIBRARIES"/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-srg.jar):$(ls "$MC_LIBRARIES"/net/fabricmc/sponge-mixin/0.16.4+mixin.0.8.7/sponge-mixin-0.16.4+mixin.0.8.7.jar)"
+CP="$(ls "$MC_LIBRARIES"/net/neoforged/neoforge/21.1.268/neoforge-21.1.268-client.jar):$(ls "$MC_LIBRARIES"/net/minecraft/client/1.21.1-20240808.144430/client-1.21.1-20240808.144430-srg.jar):$(ls "$MC_LIBRARIES"/net/fabricmc/sponge-mixin/0.16.4+mixin.0.8.7/sponge-mixin-0.16.4+mixin.0.8.7.jar):$(ls "$HEXLANDS_MODS"/hexlands-neoforge-1.21-6.0.0.jar)"
 mkdir -p "$CLASSES/META-INF"
 [ -d "$CLASSES" ] && find "$CLASSES" -mindepth 1 -delete
 mkdir -p "$CLASSES/META-INF"
