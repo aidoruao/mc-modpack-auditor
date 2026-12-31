@@ -1,0 +1,12 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "hexlandsfabricseed.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "mixins": [
+    "HexRandomStateSeedMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

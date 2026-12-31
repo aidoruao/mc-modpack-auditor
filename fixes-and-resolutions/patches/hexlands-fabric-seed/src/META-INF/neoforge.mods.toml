@@ -1,0 +1,16 @@
+modLoader="javafml"
+loaderVersion="[1,)"
+license="MIT"
+
+[[mods]]
+modId="hexlandsfabricseed"
+version="1.0.0"
+displayName="HexLands Fabric Seed Fix"
+description='''HexLands 6.0.0 on NeoForge+Connector: copies the Fabric biome-api seed from RandomState.sampler() onto the HexRandomState sampler (XPlatform.copyFabricCachedClimateSamplerSeed is a no-op on ForgePlatform). Fixes NullPointerException Climate$Sampler.fabric_getSeed during chunk generation (world load stuck at 0%). Fail-open.'''
+
+[[dependencies.hexlandsfabricseed]]
+    modId="neoforge"
+    type="required"
+    versionRange="[21.1.0,)"
+    ordering="NONE"
+    side="CLIENT"
